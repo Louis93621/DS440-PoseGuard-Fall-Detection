@@ -2,3 +2,11 @@ Fall_Dataset/
 Output/
 .DS_Store
 *.joblib
+
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.db*
+*.jsonl

@@ -1,335 +1,80 @@
-# PoseGuard
+# PoseGuard · Fall detection from pose sequences
 
-**PoseGuard** is a privacy-preserving, edge-first fall detection system designed for older adults living independently.  
-Instead of storing or transmitting raw video, PoseGuard converts motion into **skeleton keypoints** and performs fall inference locally. This architecture reduces privacy risk while still supporting real-time fall monitoring, event confirmation, and caregiver-facing alert review.
+PoseGuard estimates fall risk from 17 body landmarks. A local pipeline extracts motion features from sliding windows, scores them with a random forest and asks for several consecutive positive windows before creating an alert. A FastAPI dashboard exposes the live processing state. A Streamlit console lets a reviewer inspect events, replay skeleton motion and acknowledge alerts.
 
----
+**Research prototype.** An alert can be wrong, and a missing alert cannot establish safety. The notifier writes to a local log. It cannot contact a caregiver or emergency services.
 
-## Project Overview
+## Run a complete offline example
 
-PoseGuard was built as a capstone project to answer a practical question:
-
-> How can a fall detection system be useful in a home environment **without turning the home into a surveillance system**?
-
-The core design choice is simple:
-
-- **Do not store raw video by default**
-- **Perform inference locally on-device**
-- **Use skeleton coordinates instead of identifiable imagery**
-- **Separate technical monitoring from the caregiver-facing product UI**
-
-This gives PoseGuard two major advantages:
-
-### Privacy-preserving by design
-Raw camera frames are used only as transient input inside the local processing pipeline. The system performs inference on **pose keypoints** and exposes **events, probabilities, and state transitions**, not stored video footage.
-
-### Edge-first system behavior
-The real-time backend runs locally and does not depend on a cloud inference service. This reduces latency, improves resilience, and makes the system easier to deploy in privacy-sensitive home settings.
-
----
-
-## System Architecture
-
-PoseGuard is organized into three major subsystems.
-
-### 1) Offline Training
-The training pipeline prepares the baseline fall detector from skeleton keypoint CSV files.
-
-- Script: `train_fallvision_baseline_tqdm.py`
-- Model family: **Random Forest** baseline
-- Output artifacts stored in `Output/`
-- Main deployable artifact: `baseline_bundle.joblib`
-
-**Dataset Acknowledgement:**
-The model is trained using pose sequences derived from the original dataset available at:  
-[Harvard Dataverse: DOI: 10.7910/DVN/75QPKK](https://dataverse.harvard.edu/dataset.xhtml?persistentId=doi:10.7910/DVN/75QPKK).
-
-This stage is used to train and freeze the model once. The bundled artifact is then reused by the real-time backend and the local product console.
-
-### 📦 Model Weights (Important)
-Due to GitHub's file size limits, the pre-trained baseline model (`baseline_bundle.joblib`) is hosted on OneDrive. 
-
-1. Download the model file from this [[OneDrive Link](https://pennstateoffice365-my.sharepoint.com/:u:/g/personal/yzh5492_psu_edu/IQDUh8x3mTaKRawe1_36jq-sAVZhT_5lvn9P-t-F9RqN-oY?e=Hbif4N)].
-2. Place the downloaded `baseline_bundle.joblib` file inside the `Output/` directory before running the backend.
-
-### 2) Real-time Backend
-The backend is implemented in **FastAPI** and behaves like an edge event-processing system.
-
-Core responsibilities:
-- Read an MP4 file as a **simulated live stream**
-- Throttle output FPS and push frames through a **bounded queue**
-- Extract pose landmarks with **MediaPipe**
-- Build **sliding windows** over the live pose stream
-- Reuse the same feature logic as the offline CSV-based pipeline
-- Run **Random Forest inference** from `baseline_bundle.joblib`
-- Manage event lifecycle with an **Event State Machine**
-- Persist confirmed events to **SQLite**
-- Emit alerts through a **mock alert service**
-- Expose REST APIs and WebSocket updates
-- Serve a **Reviewer Dashboard** for technical validation
-
-### 3) Product UI
-The product-facing interface is built with **Streamlit**.
-
-It serves a different audience from the reviewer dashboard:
-- end users
-- family members
-- caregivers
-- instructors reviewing the product flow
-
-The Streamlit app supports:
-- local/offline product console workflows
-- backend-connected live status view
-- confirmed fall event list
-- ACK action for acknowledging alerts through the FastAPI API
-
-### Dual-view design
-PoseGuard intentionally provides **two synchronized perspectives**:
-
-#### Reviewer Dashboard
-A lightweight HTML/JavaScript dashboard served by FastAPI for:
-- live skeleton view
-- fall probability tracking
-- backend state visibility
-- confirmed event review
-
-#### Product UI
-A calmer, caregiver-style Streamlit interface for:
-- system status
-- confirmed events
-- acknowledgement workflow
-- product-style presentation
-
-This separation makes the project stronger both technically and commercially:
-- the **reviewer view** proves system integrity
-- the **product view** demonstrates usability
-
----
-
-## Quick Start
-
-### Prerequisites
-- Python **3.9+** (3.10 recommended)
-- macOS / Linux / Windows with a working Python environment
-- A local clone or copy of the PoseGuard project files
-
-### Recommended environment setup
-Create one clean virtual environment for the project.
+Use Python 3.12 and a fresh virtual environment. From this directory, run the following commands. The six included CSVs are enough to train a small demo model and reproduce the checks without a camera or a model download.
 
 ```bash
 python -m venv .venv
-source .venv/bin/activate   # macOS / Linux
-# .venv\Scripts\activate  # Windows
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python train_fallvision_baseline_tqdm.py --data_root sample_data --output_dir Output
+python -m poseguard_product.infer --artifacts Output/baseline_bundle.joblib \
+  --csv_path sample_data/Fall/Bed/B_D_0001_keypoints.csv \
+  --save_json Output/bed.json --save_window_csv Output/bed_windows.csv
 ```
 
-Install the backend dependencies:
+Choose an unused output directory if you already have a model in `Output/`. Run the example from the repository root. The console looks for `Output/baseline_bundle.joblib` automatically. A different model can be selected by path.
+
+### What happened on these samples?
+
+With seed 42, the training set contains four clips and 34 windows. The holdout contains two clips and 27 windows. Every window from a given clip stays in one partition. The export model is fixed before scoring.
+
+| Held-out CSV sequence | Windows | Peak score | Default offline decision |
+| --- | ---: | ---: | --- |
+| Fall · Bed · B_D_0001 | 5 | 0.876 | Alert, correct |
+| No Fall · Stand · B_D_0077 | 22 | 0.850 | Alert, false positive |
+
+These observations test the software. Two clips cannot estimate sensitivity or false alarms per hour. The dataset labels describe entire clips, so individual windows can carry a fall label before a fall takes place. Clip-level splitting also cannot guarantee subject independence.
+
+Inspect `Output/sequence_manifest.csv`, `Output/sequence_predictions.csv` and `Output/metrics.json` to audit the exact inputs, split, model versions and errors. See [training and evaluation](docs/training.md) for the full protocol.
+
+## Replay the live pipeline
 
 ```bash
-pip install -r poseguard_backend/requirements.txt
+python -m pip install -r poseguard_backend/requirements.txt -r poseguard_product/requirements.txt
+python poseguard_backend/main.py sample_data/Fall/Bed/B_D_0001.mp4 \
+  --baseline-bundle Output/baseline_bundle.joblib --target-fps 30 --preserve-frames \
+  --port 8010 --events-db Output/fall.db --alert-log Output/fall.jsonl
 ```
 
-Install the product UI dependencies:
+Open the [reviewer dashboard](http://127.0.0.1:8010/reviewer/) or [API docs](http://127.0.0.1:8010/docs). From a second terminal with the same environment active, run the product console.
 
 ```bash
-pip install -r poseguard_product/requirements.txt
+python -m streamlit run poseguard_product/app.py --server.address 127.0.0.1
 ```
 
-> If your environment currently uses NumPy 2.x and you encounter compatibility warnings from older packages such as `numexpr` or `bottleneck`, use a clean environment and pin `numpy<2` for the demo run.
+For a second replay use `"sample_data/No Fall/Bed/B_N_60.mp4"` with fresh event and log paths. In local checks, the fall replay produced a confirmed event and the no-fall bed replay produced none. The latter is a **different recording** from the standing false positive above. Repeated playback of a training or test clip is only an integration check.
 
----
+### Why the replay rate matters
 
-## Quick Start: Run the Full System
+A 30-frame window, a 10-frame stride and three positive windows need at least 50 uninterrupted samples. The three-second clip provides only 36 samples at 12 FPS. A rewind now clears the window state. At 30 FPS there are up to seven complete windows in one pass.
 
-PoseGuard is easiest to demo using **two terminals**.
+`--preserve-frames` allows replay to run more slowly when the pose extractor falls behind. Omit it to prioritize freshness. Check queue drops, recent model time, frame age and readiness in [streaming diagnostics](docs/live.md). Latency and alert behavior depend on the machine and sampling rate.
 
-### Terminal A — Start the FastAPI backend
+| Stage | Responsibility |
+| --- | --- |
+| [Feature extraction](poseguard_product/poseguard_core.py) | Select a skeleton per frame, interpolate joints and compute 153 features within each window. |
+| [Offline postprocessing](poseguard_product/postprocess.py) | Smooth trailing scores, enforce consecutive evidence and report insufficient windows. |
+| [Live inference](poseguard_backend/inference_worker.py) | Apply the bundle schema, validate probabilities and track processing time. |
+| [Event manager](poseguard_backend/event_manager.py) | Maintain state, cooldown, SQLite history and acknowledgement. |
+| [Reviewer API](poseguard_backend/backend_api.py) | Expose health, status, events, acknowledgement, dismissal and WebSocket updates. |
+
+## Privacy and model provenance
+
+Keep both interfaces on loopback. The demo API has no authentication. The live path processes decoded frames in memory. The repository includes two example videos, and the interfaces expose skeletons, event details and timing. Treat pose exports, databases and logs as sensitive. Only load trusted joblib files because they can execute code.
+
+The original dataset is credited to [Harvard Dataverse, DOI 10.7910/DVN/75QPKK](https://doi.org/10.7910/DVN/75QPKK). The [original external model](https://pennstateoffice365-my.sharepoint.com/:u:/g/personal/yzh5492_psu_edu/IQDUh8x3mTaKRawe1_36jq-sAVZhT_5lvn9P-t-F9RqN-oY?e=Hbif4N) is optional. The results above use the locally trained sample model. Legacy bundles without `window_local` retain whole-clip normalization for offline inference.
+
+## Tests
+
+With both sets of dependencies installed, run the commands below. Tests cover real MP4 decoding, offline/live feature parity, small-sample evaluation, stale UI results, queue pressure, notification failure and acknowledgement.
 
 ```bash
-cd poseguard_backend
-
-python main.py   "../sample_data/Fall/Bed/B_D_0001.mp4"   --baseline-bundle "../Output/baseline_bundle.joblib"   --target-fps 12   --threshold 0.50   --events-db "./data/poseguard_events.db"   --alert-log "./data/poseguard_alerts.jsonl"
+python -m pip install pytest httpx
+python -m pytest -q tests
 ```
-
-Useful backend URLs:
-
-- FastAPI docs: `http://127.0.0.1:8000/docs`
-- Reviewer dashboard: `http://127.0.0.1:8000/reviewer/`
-- Status endpoint: `http://127.0.0.1:8000/api/v1/status`
-- Events endpoint: `http://127.0.0.1:8000/api/v1/events`
-
-### Terminal B — Start the Streamlit product UI
-
-```bash
-cd poseguard_product
-streamlit run app.py
-```
-
-Then open the Streamlit URL shown in the terminal, usually:
-
-- `http://localhost:8501`
-
-### Demo notes
-
-#### Fall test
-A fall demo clip is already available:
-
-- `sample_data/Fall/Bed/B_D_0001.mp4`
-
-#### No-fall test
-A no-fall validation clip is also included:
-
-- `sample_data/No Fall/Bed/B_N_60.mp4`
-
-You can swap the backend input path to validate false-positive suppression.
-
----
-
-## Product Console vs Live Backend Page
-
-The Streamlit app supports **two different workflows**.
-
-### Product Console
-This page supports the original local CSV-based product workflow:
-- load a baseline bundle
-- choose a keypoint CSV
-- run local inference
-- review events and exports
-
-**Important:** because `baseline_bundle.joblib` is stored in `Output/`, you should either:
-1. enter the custom path manually in the app, or
-2. copy `baseline_bundle.joblib` into `poseguard_product/` if you want auto-discovery.
-
-### Live Backend
-This page talks directly to the FastAPI backend through REST APIs:
-- reads `/api/v1/status`
-- reads `/api/v1/events`
-- sends ACK requests to `/api/v1/events/{event_id}/ack`
-
-This page is recommended for the final integrated demo.
-
----
-
-## Directory Structure
-
-```text
-PoseGuard/
-├── Fall_Dataset/
-├── Output/
-│   ├── baseline_bundle.joblib
-│   ├── baseline_manifest.json
-│   ├── features.csv
-│   ├── logreg_model.joblib
-│   ├── metrics.json
-│   ├── rf_feature_importance.csv
-│   ├── rf_model.joblib
-│   └── window_metadata.csv
-├── poseguard_backend/
-│   ├── alert_service.py
-│   ├── backend_api.py
-│   ├── camera_source.py
-│   ├── data/
-│   ├── event_manager.py
-│   ├── feature_service.py
-│   ├── inference_worker.py
-│   ├── main.py
-│   ├── pose_extractor.py
-│   ├── reviewer_dashboard/
-│   │   ├── app.js
-│   │   ├── index.html
-│   │   └── styles.css
-│   └── requirements.txt
-├── poseguard_product/
-│   ├── app.py
-│   ├── assets/
-│   │   └── style.css
-│   ├── backend_client.py
-│   ├── infer.py
-│   ├── live_backend_panel.py
-│   ├── pages/
-│   │   └── 2_Live_Backend.py
-│   ├── poseguard_core.py
-│   ├── postprocess.py
-│   └── requirements.txt
-├── predictions/
-├── sample_data/
-│   ├── Fall/
-│   └── No Fall/
-└── train_fallvision_baseline_tqdm.py
-```
-
-### Important folders and files
-
-#### `train_fallvision_baseline_tqdm.py`
-Offline training entry point. Trains the baseline Random Forest model from skeleton CSV sequences.
-
-#### `Output/`
-Stores frozen model artifacts and training outputs.
-Most important file:
-- `baseline_bundle.joblib` — deployable model bundle used for inference
-
-#### `poseguard_backend/`
-Real-time backend services.
-Key files:
-- `main.py` — startup entry point
-- `camera_source.py` — MP4-as-live-stream capture service
-- `pose_extractor.py` — MediaPipe pose extraction into `PoseFrame`
-- `feature_service.py` — sliding-window feature bridge
-- `inference_worker.py` — live Random Forest inference
-- `event_manager.py` — state machine and cooldown logic
-- `alert_service.py` — mock alert logging
-- `backend_api.py` — FastAPI routes, status, events, WebSocket, static dashboard
-- `reviewer_dashboard/` — browser-based technical monitoring UI
-
-#### `poseguard_product/`
-Product-facing UI built in Streamlit.
-Key files:
-- `app.py` — main product console
-- `pages/2_Live_Backend.py` — backend-connected live page
-- `backend_client.py` — REST bridge to FastAPI
-- `live_backend_panel.py` — UI components for live backend monitoring
-- `infer.py` / `postprocess.py` — original local analysis path
-- `assets/style.css` — PoseGuard visual theme
-
-#### `sample_data/`
-Small demo inputs used to validate the system without a physical camera.
-Includes:
-- fall example clip(s)
-- no-fall example clip(s)
-- sample keypoint CSV files
-
-#### `predictions/`
-Stores generated local inference outputs such as:
-- `*_prediction.json`
-- `*_windows.csv`
-- `*_frames.csv`
-
-#### `Fall_Dataset/`
-The larger dataset workspace used during model development and experimentation.
-
----
-
-## API Summary
-
-Core backend endpoints:
-
-- `GET /health/live`
-- `GET /health/ready`
-- `GET /api/v1/status`
-- `GET /api/v1/events`
-- `POST /api/v1/events/{event_id}/ack`
-- `POST /api/v1/events/{event_id}/dismiss`
-- `WS /ws/status`
-
----
-
-## Business Value
-
-PoseGuard is more than a model demo.
-
-It demonstrates a realistic product direction for privacy-sensitive in-home monitoring:
-
-- **Privacy-preserving**: no raw video storage by default
-- **Edge-first**: local processing and reduced latency
-- **Explainable event flow**: probability → event state → confirmation → ACK
-- **Dual-view design**: technical reviewer dashboard + caregiver-facing product UI
-- **Commercially relevant**: suitable for independent living, home monitoring, and assisted-care scenarios where privacy and trust are critical

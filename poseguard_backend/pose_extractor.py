@@ -4,7 +4,7 @@ import queue
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass
-from typing import Dict, List, Optional
+from typing import List, Optional
 
 import cv2
 
@@ -83,6 +83,7 @@ class PoseFrame:
     quality: str
     raw_frame_index: int
     video_path: str
+    replay_id: int = 0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -126,6 +127,7 @@ class MediaPipePoseExtractor(BasePoseExtractor):
             raise ImportError(
                 "mediapipe is not installed. Install it with `pip install mediapipe`."
             )
+        self._replay_id = None
         self.visibility_threshold = float(visibility_threshold)
         self._pose = mp.solutions.pose.Pose(
             static_image_mode=False,
@@ -139,6 +141,9 @@ class MediaPipePoseExtractor(BasePoseExtractor):
         self._pose.close()
 
     def extract(self, frame_packet: FramePacket) -> PoseFrame:
+        if self._replay_id is not None and self._replay_id != frame_packet.replay_id:
+            self._pose.reset()  # Discard temporal landmark tracking at a rewind.
+        self._replay_id = frame_packet.replay_id
         rgb = cv2.cvtColor(frame_packet.frame_bgr, cv2.COLOR_BGR2RGB)
         result = self._pose.process(rgb)
 
@@ -159,6 +164,7 @@ class MediaPipePoseExtractor(BasePoseExtractor):
                 quality="no_person",
                 raw_frame_index=frame_packet.raw_frame_index,
                 video_path=frame_packet.video_path,
+                replay_id=frame_packet.replay_id,
             )
 
         landmarks = result.pose_landmarks.landmark
@@ -203,6 +209,7 @@ class MediaPipePoseExtractor(BasePoseExtractor):
             quality=quality,
             raw_frame_index=frame_packet.raw_frame_index,
             video_path=frame_packet.video_path,
+            replay_id=frame_packet.replay_id,
         )
 
 
@@ -281,11 +288,8 @@ class PoseExtractorWorker:
 
             try:
                 pose_frame = self.extractor.extract(frame_packet)
-                was_full = self.output_queue.full()
-                put_latest(self.output_queue, pose_frame)
-                if was_full:
-                    self._stats["queue_drops"] += 1
-
+                self._stats["queue_drops"] += put_latest(self.output_queue, pose_frame)
+                self._set_error(None)
                 self._stats["frames_consumed"] += 1
                 self._stats["pose_frames_emitted"] += 1
                 if pose_frame.detected:

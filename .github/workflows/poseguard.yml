@@ -1,0 +1,23 @@
+name: PoseGuard
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: '**/requirements.txt'
+      - run: python -m pip install -r poseguard_backend/requirements.txt -r poseguard_product/requirements.txt pytest httpx
+      - run: python -m pip check
+      - run: python -m pytest -q tests
+      - run: python train_fallvision_baseline_tqdm.py --data_root sample_data --output_dir Output
+      - run: python -m poseguard_product.infer --artifacts Output/baseline_bundle.joblib --csv_path sample_data/Fall/Bed/B_D_0001_keypoints.csv --save_json Output/result.json

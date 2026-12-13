@@ -35,7 +35,7 @@ def render_backend_connection_controls() -> Dict[str, Any]:
     st.sidebar.subheader("Live Backend")
     base_url = st.sidebar.text_input(
         "FastAPI base URL",
-        value=st.session_state.get("pg_backend_base_url", "http://127.0.0.1:8000"),
+        value=st.session_state.get("pg_backend_base_url", "http://127.0.0.1:8010"),
         help="The Streamlit product UI reads status and confirmed events from this FastAPI backend.",
     ).strip()
     st.session_state["pg_backend_base_url"] = base_url

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import queue
 import threading
 import time
@@ -24,10 +25,12 @@ class FramePacket:
     height: int
     source_fps: float
     video_path: str
+    replay_id: int = 0
 
     def to_meta_dict(self) -> dict:
         return {
             "ts_ms": self.ts_ms,
+            "replay_id": self.replay_id,
             "camera_id": self.camera_id,
             "frame_id": self.frame_id,
             "raw_frame_index": self.raw_frame_index,
@@ -38,28 +41,20 @@ class FramePacket:
         }
 
 
-def put_latest(q: queue.Queue, item: object) -> None:
-    """Put the newest item into a bounded queue.
-
-    When the queue is full, drop the oldest item first so the pipeline stays
-    low-latency instead of accumulating backlog.
-    """
-    try:
-        q.put_nowait(item)
-        return
-    except queue.Full:
-        pass
-
-    try:
-        q.get_nowait()
-    except queue.Empty:
-        pass
-
-    try:
-        q.put_nowait(item)
-    except queue.Full:
-        # Another producer may have filled the queue again. Drop the item.
-        pass
+def put_latest(q: queue.Queue, item: object) -> int:
+    """Return actual eviction count, even if a consumer races the producer."""
+    dropped = 0
+    while True:
+        try:
+            q.put_nowait(item)
+            return dropped
+        except queue.Full:
+            try:
+                q.get_nowait()
+                q.task_done()
+                dropped += 1
+            except queue.Empty:
+                continue
 
 
 class MP4CameraSource:
@@ -77,14 +72,18 @@ class MP4CameraSource:
         target_fps: float = 12.0,
         camera_id: str = "living_room_cam_1",
         loop: bool = True,
+        preserve_frames: bool = False,
         queue_size_hint: Optional[int] = None,
         resize_to: Optional[Tuple[int, int]] = None,
     ) -> None:
         self.video_path = str(video_path)
         self.output_queue = output_queue
         self.target_fps = float(target_fps)
+        if not math.isfinite(self.target_fps) or self.target_fps <= 0:
+            raise ValueError("target_fps must be finite and positive")
         self.camera_id = camera_id
         self.loop = loop
+        self.preserve_frames = preserve_frames
         self.resize_to = resize_to
         self.queue_size_hint = queue_size_hint
 
@@ -103,6 +102,9 @@ class MP4CameraSource:
             "video_opened": False,
             "native_fps": None,
             "frame_step": 1,
+            "effective_fps": None,
+            "replay_id": 0,
+            "last_pass_emitted": None,
         }
 
     def start(self) -> None:
@@ -142,6 +144,7 @@ class MP4CameraSource:
                 "connected": self._connected,
                 "alive": self.is_alive(),
                 "target_fps": self.target_fps,
+                "preserve_frames": self.preserve_frames,
                 "resize_to": self.resize_to,
                 "last_error": self._last_error,
                 **self._stats,
@@ -180,16 +183,21 @@ class MP4CameraSource:
             return
 
         native_fps = cap.get(cv2.CAP_PROP_FPS) or 0.0
-        if native_fps <= 0:
+        if not math.isfinite(native_fps) or native_fps <= 0:
             native_fps = self.target_fps
-        frame_step = max(1, int(round(native_fps / self.target_fps))) if native_fps > self.target_fps else 1
-        sleep_interval = 1.0 / max(self.target_fps, 1.0)
-        next_emit_time = time.perf_counter()
+        # Use native-frame positions rather than a rounded integer step.
+        # 30 -> 12 Hz alternates 3 and 2 input frames between samples.
+        effective_fps = min(self.target_fps, native_fps)
+        frame_step = native_fps / effective_fps
+        pass_start = time.monotonic()
+        sampled = 0
+        replay_id = 0
 
         with self._lock:
             self._stats["video_opened"] = True
             self._stats["native_fps"] = native_fps
             self._stats["frame_step"] = frame_step
+            self._stats["effective_fps"] = effective_fps
 
         self._set_connected(True)
         self._set_error(None)
@@ -198,26 +206,33 @@ class MP4CameraSource:
             while not self._stop_event.is_set():
                 ok, frame = cap.read()
                 if not ok:
-                    if self.loop:
-                        cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                        raw_frame_index = 0
-                        continue
-                    break
+                    if not raw_frame_index:
+                        raise RuntimeError("Video yielded no decodable frames")
+                    self._stats["last_pass_emitted"] = sampled
+                    if not self.loop:
+                        break
+                    if not cap.set(cv2.CAP_PROP_POS_FRAMES, 0):
+                        raise RuntimeError("Cannot rewind video")
+                    pass_start += raw_frame_index / native_fps
+                    raw_frame_index = sampled = 0
+                    replay_id += 1
+                    self._stats["replay_id"] = replay_id
+                    continue
 
                 raw_frame_index += 1
                 self._stats["frames_read"] += 1
 
-                if frame_step > 1 and raw_frame_index % frame_step != 0:
+                if raw_frame_index - 1 + 1e-9 < sampled * frame_step:
                     self._stats["frames_skipped"] += 1
                     continue
 
                 if self.resize_to is not None:
                     frame = cv2.resize(frame, self.resize_to, interpolation=cv2.INTER_AREA)
 
-                now = time.perf_counter()
-                if now < next_emit_time:
-                    time.sleep(next_emit_time - now)
-                next_emit_time = max(next_emit_time + sleep_interval, time.perf_counter())
+                deadline = pass_start + (raw_frame_index - 1) / native_fps
+                if self._stop_event.wait(max(0.0, deadline - time.monotonic())):
+                    break
+                sampled += 1
 
                 height, width = frame.shape[:2]
                 packet = FramePacket(
@@ -228,15 +243,23 @@ class MP4CameraSource:
                     frame_bgr=frame,
                     width=width,
                     height=height,
-                    source_fps=self.target_fps,
+                    source_fps=effective_fps,
+                    replay_id=replay_id,
                     video_path=str(video_file),
                 )
 
-                was_full = self.output_queue.full()
-                put_latest(self.output_queue, packet)
-                if was_full:
-                    self._stats["queue_drops"] += 1
-
+                if self.preserve_frames:
+                    # Offline replay may run slower than real time. Never block shutdown.
+                    while not self._stop_event.is_set():
+                        try:
+                            self.output_queue.put(packet, timeout=0.1)
+                            break
+                        except queue.Full:
+                            continue
+                    else:
+                        break
+                else:
+                    self._stats["queue_drops"] += put_latest(self.output_queue, packet)
                 self._stats["frames_emitted"] += 1
                 self._stats["last_emit_ts_ms"] = packet.ts_ms
                 emitted_frame_id += 1

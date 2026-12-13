@@ -1,86 +1,46 @@
 #!/usr/bin/env python3
 """
 Train a CPU-friendly baseline fall detector from FallVision-style long-format pose CSV files.
-
-Changes in this version
------------------------
-- Adds tqdm progress bars for long dataset builds.
-- Uses a path-based sequence/group ID instead of only file stem to avoid collisions.
-- Adds --max_files for quick smoke tests.
-- Adds --no_frame_diagnostics to skip the large diagnostics CSV when you want faster runs.
-- Reads only the required CSV columns.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
-import re
-import warnings
-from dataclasses import dataclass
+import math
+import platform
+from dataclasses import dataclass, field
+from itertools import zip_longest
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import joblib
 import numpy as np
 import pandas as pd
+import sklearn
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import classification_report, confusion_matrix, f1_score, precision_score, recall_score
-from sklearn.model_selection import GroupShuffleSplit, train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
+from poseguard_product.poseguard_core import (
+    REQUIRED_COLUMNS,
+    build_window_tables,
+    long_pose_csv_to_wide_sequence,
+)
+from poseguard_product.postprocess import AlertConfig, postprocess_window_probabilities
+
 try:
     from tqdm.auto import tqdm
-except Exception:  # pragma: no cover
-    class _TqdmFallback:
-        def __init__(self, iterable=None, total=None, desc=None, unit=None, dynamic_ncols=None):
-            self.iterable = iterable
-
-        def __iter__(self):
-            return iter(self.iterable) if self.iterable is not None else iter([])
-
-        def update(self, n=1):
-            return None
-
-        def set_postfix(self, *args, **kwargs):
-            return None
-
-        def write(self, msg: str):
-            print(msg)
-
-        def close(self):
-            return None
-
-    def tqdm(iterable=None, *args, **kwargs):
-        return _TqdmFallback(iterable=iterable, **kwargs)
+except ImportError:
+    def tqdm(iterable, **kwargs):
+        return iterable
 
 
-KEYPOINTS: List[str] = [
-    "Nose",
-    "Left Eye",
-    "Right Eye",
-    "Left Ear",
-    "Right Ear",
-    "Left Shoulder",
-    "Right Shoulder",
-    "Left Elbow",
-    "Right Elbow",
-    "Left Wrist",
-    "Right Wrist",
-    "Left Hip",
-    "Right Hip",
-    "Left Knee",
-    "Right Knee",
-    "Left Ankle",
-    "Right Ankle",
-]
-
-KEYPOINT_SLUG = {kp: kp.lower().replace(" ", "_") for kp in KEYPOINTS}
-TORSO_KEYPOINTS = {"Left Shoulder", "Right Shoulder", "Left Hip", "Right Hip"}
 SCENARIOS = {"bed", "chair", "stand"}
-REQUIRED_COLUMNS = ["Frame", "Keypoint", "X", "Y", "Confidence"]
+LABELS = {"fall": 1, "no fall": 0, "no_fall": 0, "nofall": 0, "nonfall": 0, "no-fall": 0}
 
 
 @dataclass
@@ -93,31 +53,20 @@ class SequenceResult:
     n_files_total: int = 0
     n_files_used: int = 0
     n_files_skipped: int = 0
+    pose_hashes: Dict[str, str] = field(default_factory=dict)
 
 
 def find_csv_files(root: Path) -> List[Path]:
     return sorted(p for p in root.rglob("*.csv") if p.is_file())
 
 
-def normalize_columns(df: pd.DataFrame) -> pd.DataFrame:
-    out = df.copy()
-    out.columns = [str(c).strip() for c in out.columns]
-    return out
-
-
-def normalize_keypoint_name(name: str) -> str:
-    name = str(name).strip()
-    name = re.sub(r"\s+", " ", name)
-    return name.title() if name.lower() != "nose" else "Nose"
-
-
 def infer_label(path: Path) -> Optional[int]:
-    s = str(path).lower().replace("\\", "/")
-    if any(token in s for token in ["/no fall/", "/no_fall/", "/nofall/", "/nonfall/"]):
-        return 0
-    if "/fall/" in s:
-        return 1
-    return None
+    """Accept a path relative to the dataset root. Never infer from the filename."""
+    parts = str(path).replace("\\", "/").casefold().split("/")[:-1]
+    labels = {LABELS[part] for part in parts if part in LABELS}
+    if len(labels) > 1:
+        raise ValueError(f"Conflicting label directories for {path}")
+    return next(iter(labels), None)
 
 
 def infer_scenario(path: Path) -> str:
@@ -129,322 +78,24 @@ def infer_scenario(path: Path) -> str:
 
 
 def infer_group_id(path: Path, data_root: Optional[Path] = None) -> str:
-    """Use a relative file path so repeated stems across folders do not collide."""
-    try:
-        if data_root is not None:
-            rel = path.resolve().relative_to(data_root.resolve())
-        else:
-            rel = path
-    except Exception:
-        rel = path
-    return str(rel.with_suffix("")).replace("\\", "/")
+    """Keep repeated stems from different directories distinct."""
+    rel = path.relative_to(data_root) if data_root is not None else path
+    return rel.with_suffix("").as_posix()
 
 
-def validate_long_format(df: pd.DataFrame) -> None:
-    required = set(REQUIRED_COLUMNS)
-    missing = required.difference(df.columns)
-    if missing:
-        raise ValueError(f"Missing required columns: {sorted(missing)}")
-
-
-def split_frame_into_candidates(frame_df: pd.DataFrame) -> List[pd.DataFrame]:
-    frame_df = frame_df.reset_index().rename(columns={"index": "row_order"})
-    candidates: List[pd.DataFrame] = []
-    current_rows: List[pd.Series] = []
-    seen: set[str] = set()
-
-    for _, row in frame_df.iterrows():
-        kp = normalize_keypoint_name(row["Keypoint"])
-        if kp in seen and current_rows:
-            candidates.append(pd.DataFrame(current_rows))
-            current_rows = []
-            seen = set()
-        row = row.copy()
-        row["Keypoint"] = kp
-        current_rows.append(row)
-        seen.add(kp)
-
-    if current_rows:
-        candidates.append(pd.DataFrame(current_rows))
-
-    cleaned: List[pd.DataFrame] = []
-    for cand in candidates:
-        cand = (
-            cand.sort_values(["Keypoint", "Confidence"], ascending=[True, False])
-            .drop_duplicates(subset=["Keypoint"], keep="first")
-            .reset_index(drop=True)
-        )
-        cleaned.append(cand)
-    return cleaned
-
-
-def candidate_score(candidate_df: pd.DataFrame) -> float:
-    if candidate_df.empty:
-        return -np.inf
-    mean_conf = float(candidate_df["Confidence"].mean())
-    present = float(candidate_df["Keypoint"].nunique())
-    torso = candidate_df[candidate_df["Keypoint"].isin(TORSO_KEYPOINTS)]
-    torso_conf = float(torso["Confidence"].mean()) if not torso.empty else 0.0
-    return mean_conf + 0.20 * torso_conf + 0.01 * present
-
-
-def candidate_to_frame_row(frame_id: int, candidate_df: pd.DataFrame) -> Dict[str, float]:
-    row: Dict[str, float] = {"Frame": int(frame_id)}
-    candidate_df = candidate_df.copy()
-    candidate_df["Keypoint"] = candidate_df["Keypoint"].map(normalize_keypoint_name)
-
-    for kp in KEYPOINTS:
-        slug = KEYPOINT_SLUG[kp]
-        match = candidate_df[candidate_df["Keypoint"] == kp]
-        if not match.empty:
-            row[f"{slug}_x"] = float(match["X"].iloc[0])
-            row[f"{slug}_y"] = float(match["Y"].iloc[0])
-            row[f"{slug}_conf"] = float(match["Confidence"].iloc[0])
-        else:
-            row[f"{slug}_x"] = np.nan
-            row[f"{slug}_y"] = np.nan
-            row[f"{slug}_conf"] = 0.0
-    return row
-
-
-def long_pose_csv_to_wide_sequence(df: pd.DataFrame, collect_diag: bool = True) -> Tuple[pd.DataFrame, pd.DataFrame]:
-    df = normalize_columns(df)
-    validate_long_format(df)
-    df = df[REQUIRED_COLUMNS].copy()
-    df["Keypoint"] = df["Keypoint"].map(normalize_keypoint_name)
-    df["Frame"] = pd.to_numeric(df["Frame"], errors="coerce")
-    df["X"] = pd.to_numeric(df["X"], errors="coerce")
-    df["Y"] = pd.to_numeric(df["Y"], errors="coerce")
-    df["Confidence"] = pd.to_numeric(df["Confidence"], errors="coerce")
-    df = df.dropna(subset=["Frame", "Keypoint"])
-    df = df.sort_values(["Frame"]).reset_index(drop=True)
-
-    wide_rows: List[Dict[str, float]] = []
-    diagnostics: List[Dict[str, object]] = []
-
-    for frame_id, frame_df in df.groupby("Frame", sort=True):
-        candidates = split_frame_into_candidates(frame_df)
-        if not candidates:
-            continue
-
-        scored = [(candidate_score(c), c) for c in candidates]
-        scored.sort(key=lambda x: x[0], reverse=True)
-        best_score, best_candidate = scored[0]
-
-        wide_rows.append(candidate_to_frame_row(int(frame_id), best_candidate))
-        if collect_diag:
-            diagnostics.append(
-                {
-                    "Frame": int(frame_id),
-                    "n_candidates": int(len(candidates)),
-                    "best_candidate_score": float(best_score),
-                    "best_mean_conf": float(best_candidate["Confidence"].mean()),
-                    "best_unique_keypoints": int(best_candidate["Keypoint"].nunique()),
-                }
-            )
-
-    if not wide_rows:
-        raise ValueError("No valid frames found after parsing candidates.")
-
-    wide_df = pd.DataFrame(wide_rows).sort_values("Frame").reset_index(drop=True)
-    diag_df = pd.DataFrame(diagnostics)
-
-    position_cols = [c for c in wide_df.columns if c.endswith("_x") or c.endswith("_y")]
-    conf_cols = [c for c in wide_df.columns if c.endswith("_conf")]
-
-    wide_df[position_cols] = wide_df[position_cols].interpolate(limit_direction="both")
-    wide_df[conf_cols] = wide_df[conf_cols].fillna(0.0)
-
-    return wide_df, diag_df
-
-
-def safe_row_nanmean(arr: np.ndarray) -> np.ndarray:
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", category=RuntimeWarning)
-        return np.nanmean(arr, axis=1)
-
-
-def safe_row_nanmin(arr: np.ndarray) -> np.ndarray:
-    out = np.full(arr.shape[0], np.nan, dtype=float)
-    for i, row in enumerate(arr):
-        finite = row[np.isfinite(row)]
-        if finite.size:
-            out[i] = float(np.min(finite))
-    return out
-
-
-def safe_row_nanmax(arr: np.ndarray) -> np.ndarray:
-    out = np.full(arr.shape[0], np.nan, dtype=float)
-    for i, row in enumerate(arr):
-        finite = row[np.isfinite(row)]
-        if finite.size:
-            out[i] = float(np.max(finite))
-    return out
-
-
-def nanmean_pair(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    stacked = np.vstack([a, b])
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", category=RuntimeWarning)
-        return np.nanmean(stacked, axis=0)
-
-
-def build_frame_feature_table(wide_df: pd.DataFrame, conf_threshold: float = 0.20) -> pd.DataFrame:
-    x_cols = [f"{KEYPOINT_SLUG[kp]}_x" for kp in KEYPOINTS]
-    y_cols = [f"{KEYPOINT_SLUG[kp]}_y" for kp in KEYPOINTS]
-    conf_cols = [f"{KEYPOINT_SLUG[kp]}_conf" for kp in KEYPOINTS]
-
-    x = wide_df[x_cols].to_numpy(dtype=float)
-    y = wide_df[y_cols].to_numpy(dtype=float)
-    conf = wide_df[conf_cols].to_numpy(dtype=float)
-
-    x = np.where(conf >= conf_threshold, x, np.nan)
-    y = np.where(conf >= conf_threshold, y, np.nan)
-
-    centroid_x = safe_row_nanmean(x)
-    centroid_y = safe_row_nanmean(y)
-    min_x = safe_row_nanmin(x)
-    max_x = safe_row_nanmax(x)
-    min_y = safe_row_nanmin(y)
-    max_y = safe_row_nanmax(y)
-    width = max_x - min_x
-    height = max_y - min_y
-
-    mean_conf = safe_row_nanmean(conf)
-    confident_ratio = np.mean(conf >= conf_threshold, axis=1)
-
-    def col(name: str) -> np.ndarray:
-        return wide_df[name].to_numpy(dtype=float)
-
-    shoulder_x = nanmean_pair(col("left_shoulder_x"), col("right_shoulder_x"))
-    shoulder_y = nanmean_pair(col("left_shoulder_y"), col("right_shoulder_y"))
-    hip_x = nanmean_pair(col("left_hip_x"), col("right_hip_x"))
-    hip_y = nanmean_pair(col("left_hip_y"), col("right_hip_y"))
-    ankle_y = nanmean_pair(col("left_ankle_y"), col("right_ankle_y"))
-
-    torso_dx = hip_x - shoulder_x
-    torso_dy = hip_y - shoulder_y
-    torso_angle = np.arctan2(torso_dy, torso_dx + 1e-6)
-    torso_horizontalness = np.abs(np.cos(torso_angle))
-    torso_len = np.sqrt(torso_dx ** 2 + torso_dy ** 2)
-
-    hip_to_ankle = ankle_y - hip_y
-    shoulder_to_hip = hip_y - shoulder_y
-
-    valid_scale = np.isfinite(height) & (height > 1e-6)
-    scale = float(np.nanmedian(height[valid_scale])) if np.any(valid_scale) else 1.0
-    if not np.isfinite(scale) or scale <= 1e-6:
-        scale = 1.0
-
-    centroid_x_n = (centroid_x - np.nanmedian(centroid_x)) / scale
-    centroid_y_n = (centroid_y - np.nanmedian(centroid_y)) / scale
-    hip_y_n = (hip_y - np.nanmedian(hip_y)) / scale
-    shoulder_y_n = (shoulder_y - np.nanmedian(shoulder_y)) / scale
-    width_n = width / scale
-    height_n = height / scale
-    torso_len_n = torso_len / scale
-    hip_to_ankle_n = hip_to_ankle / scale
-    shoulder_to_hip_n = shoulder_to_hip / scale
-
-    max_height = np.nanmax(height_n) if np.any(np.isfinite(height_n)) else 1.0
-    collapse = 1.0 - (height_n / (max_height + 1e-6))
-    aspect = width_n / (height_n + 1e-6)
-
-    out = pd.DataFrame(
-        {
-            "Frame": wide_df["Frame"].to_numpy(dtype=int),
-            "centroid_x_n": centroid_x_n,
-            "centroid_y_n": centroid_y_n,
-            "hip_y_n": hip_y_n,
-            "shoulder_y_n": shoulder_y_n,
-            "width_n": width_n,
-            "height_n": height_n,
-            "aspect": aspect,
-            "mean_conf": mean_conf,
-            "confident_ratio": confident_ratio,
-            "torso_horizontalness": torso_horizontalness,
-            "torso_len_n": torso_len_n,
-            "hip_to_ankle_n": hip_to_ankle_n,
-            "shoulder_to_hip_n": shoulder_to_hip_n,
-            "collapse": collapse,
-        }
-    )
-    return out
-
-
-def summarize(arr: np.ndarray, prefix: str) -> Dict[str, float]:
-    arr = np.asarray(arr, dtype=float)
-    finite = arr[np.isfinite(arr)]
-    if finite.size == 0:
-        finite = np.array([0.0], dtype=float)
-    return {
-        f"{prefix}_mean": float(np.mean(finite)),
-        f"{prefix}_std": float(np.std(finite)),
-        f"{prefix}_min": float(np.min(finite)),
-        f"{prefix}_max": float(np.max(finite)),
-        f"{prefix}_range": float(np.max(finite) - np.min(finite)),
-        f"{prefix}_first": float(finite[0]),
-        f"{prefix}_last": float(finite[-1]),
-        f"{prefix}_delta": float(finite[-1] - finite[0]),
-    }
-
-
-def diff_or_zero(arr: np.ndarray) -> np.ndarray:
-    arr = np.asarray(arr, dtype=float)
-    if arr.size < 2:
-        return np.array([0.0], dtype=float)
-    diff = np.diff(arr)
-    diff = np.where(np.isfinite(diff), diff, np.nan)
-    return diff
-
-
-def extract_window_features(frame_feats: pd.DataFrame) -> Dict[str, float]:
-    feat_cols = [
-        "centroid_y_n",
-        "hip_y_n",
-        "shoulder_y_n",
-        "width_n",
-        "height_n",
-        "aspect",
-        "mean_conf",
-        "confident_ratio",
-        "torso_horizontalness",
-        "torso_len_n",
-        "hip_to_ankle_n",
-        "shoulder_to_hip_n",
-        "collapse",
-    ]
-
-    features: Dict[str, float] = {}
-    for col in feat_cols:
-        features.update(summarize(frame_feats[col].to_numpy(dtype=float), col))
-
-    dynamic_cols = ["centroid_y_n", "hip_y_n", "height_n", "torso_horizontalness", "collapse"]
-    for col in dynamic_cols:
-        features.update(summarize(diff_or_zero(frame_feats[col].to_numpy(dtype=float)), f"{col}_diff"))
-
-    cx = frame_feats["centroid_x_n"].to_numpy(dtype=float)
-    cy = frame_feats["centroid_y_n"].to_numpy(dtype=float)
-    if len(cx) > 1:
-        centroid_speed = np.sqrt(np.diff(cx) ** 2 + np.diff(cy) ** 2)
-    else:
-        centroid_speed = np.array([0.0], dtype=float)
-    features.update(summarize(centroid_speed, "centroid_speed"))
-
-    features["n_frames"] = int(len(frame_feats))
-    return features
-
-
-def iter_sequence_windows(frame_feats: pd.DataFrame, window: int, stride: int) -> Iterable[Tuple[int, int, pd.DataFrame]]:
-    n = len(frame_feats)
-    if n == 0:
-        return
-    if n <= window:
-        yield 0, n, frame_feats
-        return
-    for start in range(0, n - window + 1, stride):
-        end = start + window
-        yield start, end, frame_feats.iloc[start:end]
+def labeled_files(root: Path, max_files: Optional[int]) -> List[Tuple[Path, int]]:
+    files = []
+    for path in find_csv_files(root):
+        label = infer_label(path.relative_to(root))
+        if label is not None:
+            files.append((path, label))
+    if max_files is None:
+        return files
+    if max_files < 1:
+        raise ValueError("max_files must be positive")
+    # Taking a sorted prefix would usually return only Fall examples.
+    by_label = [[item for item in files if item[1] == label] for label in (0, 1)]
+    return [item for pair in zip_longest(*by_label) for item in pair if item][:max_files]
 
 
 def build_dataset(
@@ -461,66 +112,46 @@ def build_dataset(
     metadata: List[Dict[str, object]] = []
     diagnostics_rows: List[Dict[str, object]] = []
 
-    csv_files = [p for p in find_csv_files(data_root) if infer_label(p) is not None]
-    if max_files is not None:
-        csv_files = csv_files[:max_files]
-
-    n_used = 0
+    if window < 1 or stride < 1 or not 0 <= conf_threshold <= 1:
+        raise ValueError("window and stride must be positive, conf_threshold must be in [0, 1]")
+    csv_files = labeled_files(data_root, max_files)
+    seen = {}
     n_skipped = 0
-
-    pbar = tqdm(csv_files, desc="Parsing pose CSVs", unit="file", dynamic_ncols=True)
-    for idx, csv_path in enumerate(pbar, start=1):
-        label = infer_label(csv_path)
-        if label is None:
+    for path, label in tqdm(csv_files, desc="Parsing pose CSVs", unit="file"):
+        relative = path.relative_to(data_root)
+        group_id = infer_group_id(relative)
+        try:
+            raw = pd.read_csv(path, usecols=REQUIRED_COLUMNS, low_memory=False)
+            wide, diag = long_pose_csv_to_wide_sequence(
+                raw, collect_diag=collect_frame_diagnostics, interpolate=False
+            )
+        except (OSError, ValueError, pd.errors.ParserError) as exc:
+            n_skipped += 1
+            print(f"[WARN] Skipping {relative}: {exc}")
             continue
 
-        scenario = infer_scenario(csv_path)
-        group_id = infer_group_id(csv_path, data_root=data_root)
-
-        try:
-            raw_df = pd.read_csv(csv_path, usecols=REQUIRED_COLUMNS, low_memory=False)
-            wide_df, diag_df = long_pose_csv_to_wide_sequence(raw_df, collect_diag=collect_frame_diagnostics)
-            frame_feats = build_frame_feature_table(wide_df, conf_threshold=conf_threshold)
-
-            if collect_frame_diagnostics and not diag_df.empty:
-                for _, diag_row in diag_df.iterrows():
-                    diagnostics_rows.append(
-                        {
-                            "source_file": str(csv_path),
-                            "sequence_id": group_id,
-                            "scenario": scenario,
-                            **{k: (v.item() if hasattr(v, "item") else v) for k, v in diag_row.to_dict().items()},
-                        }
-                    )
-
-            window_index = 0
-            for start, end, window_df in iter_sequence_windows(frame_feats, window=window, stride=stride):
-                features = extract_window_features(window_df)
-                feature_rows.append(features)
-                labels.append(int(label))
-                groups.append(group_id)
-                metadata.append(
-                    {
-                        "source_file": str(csv_path),
-                        "sequence_id": group_id,
-                        "scenario": scenario,
-                        "label": int(label),
-                        "window_index": int(window_index),
-                        "frame_start": int(window_df["Frame"].iloc[0]),
-                        "frame_end": int(window_df["Frame"].iloc[-1]),
-                        "n_window_frames": int(len(window_df)),
-                    }
-                )
-                window_index += 1
-            n_used += 1
-        except Exception as exc:
+        # A renamed copy still has the same pose sequence. Refuse duplicates
+        # before splitting, including identical poses under conflicting labels.
+        digest = hashlib.sha256(wide.to_numpy(dtype="<f8").tobytes()).hexdigest()
+        if digest in seen:
+            raise ValueError(f"Duplicate pose sequence: {relative} and {seen[digest]}")
+        if len(wide) < window:
+            print(f"[WARN] Skipping {relative}: too short for a full window")
             n_skipped += 1
-            tqdm.write(f"[WARN] Skipping {csv_path}: {exc}")
-
-        if idx % 25 == 0 or idx == len(csv_files):
-            pbar.set_postfix(used=n_used, skipped=n_skipped, windows=len(feature_rows), refresh=False)
-
-    pbar.close()
+            continue
+        seen[digest] = group_id
+        features, meta = build_window_tables(wide, window, stride, conf_threshold, window_local=True)
+        source = {
+            "source_file": relative.as_posix(),
+            "sequence_id": group_id,
+            "scenario": infer_scenario(relative),
+        }
+        feature_rows.extend(features.to_dict("records"))
+        labels.extend([label] * len(features))
+        groups.extend([group_id] * len(features))
+        metadata.extend(meta.assign(**source, label=label).to_dict("records"))
+        if collect_frame_diagnostics:
+            diagnostics_rows.extend(diag.assign(**source).to_dict("records"))
 
     return SequenceResult(
         features=feature_rows,
@@ -529,8 +160,9 @@ def build_dataset(
         metadata=metadata,
         frame_diagnostics=diagnostics_rows,
         n_files_total=len(csv_files),
-        n_files_used=n_used,
+        n_files_used=len(seen),
         n_files_skipped=n_skipped,
+        pose_hashes={group: digest for digest, group in seen.items()},
     )
 
 
@@ -541,23 +173,41 @@ def make_split(
     test_size: float = 0.20,
     random_state: int = 42,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    if groups.nunique() >= 2:
-        splitter = GroupShuffleSplit(n_splits=1, test_size=test_size, random_state=random_state)
-        train_idx, test_idx = next(splitter.split(X, y, groups=groups))
-        return train_idx, test_idx
+    """Stratify unique sequences, then expand back to positional window indices."""
+    if not 0 < test_size < 1:
+        raise ValueError("test_size must be between 0 and 1")
+    if len(X) != len(y) or len(X) != len(groups) or groups.isna().any() or not y.isin([0, 1]).all():
+        raise ValueError("Expected aligned windows, binary labels and non-null sequence IDs")
+    sequences = pd.DataFrame({"group": groups.to_numpy(), "label": y.to_numpy()}).drop_duplicates()
+    if sequences["group"].duplicated().any():
+        raise ValueError("Each sequence must have one label")
+    rng = np.random.default_rng(random_state)
+    held_out = []
+    for label in (0, 1):
+        ids = sorted(sequences.loc[sequences["label"] == label, "group"])
+        if len(ids) < 2:
+            raise ValueError("Need at least two distinct sequences per class for a held-out split")
+        n_test = min(len(ids) - 1, math.ceil(len(ids) * test_size))
+        held_out.extend(rng.permutation(ids)[:n_test])
+    test_mask = groups.isin(held_out).to_numpy()
+    return np.flatnonzero(~test_mask), np.flatnonzero(test_mask)
 
-    idx = np.arange(len(X))
-    train_idx, test_idx = train_test_split(idx, test_size=test_size, stratify=y, random_state=random_state)
-    return train_idx, test_idx
 
-
-def fit_models(X_train: pd.DataFrame, y_train: pd.Series) -> Dict[str, Pipeline]:
+def fit_models(X_train: pd.DataFrame, y_train: pd.Series, random_state: int = 42) -> Dict[str, Pipeline]:
     models: Dict[str, Pipeline] = {
         "logreg": Pipeline(
             [
                 ("imputer", SimpleImputer(strategy="median")),
                 ("scaler", StandardScaler()),
-                ("model", LogisticRegression(max_iter=1000, class_weight="balanced")),
+                (
+                    "model",
+                    LogisticRegression(
+                        solver="liblinear",
+                        max_iter=1000,
+                        class_weight="balanced",
+                        random_state=random_state,
+                    ),
+                ),
             ]
         ),
         "rf": Pipeline(
@@ -569,31 +219,72 @@ def fit_models(X_train: pd.DataFrame, y_train: pd.Series) -> Dict[str, Pipeline]
                         n_estimators=400,
                         max_depth=None,
                         min_samples_leaf=2,
-                        n_jobs=-1,
+                        n_jobs=1,
                         class_weight="balanced_subsample",
-                        random_state=42,
+                        random_state=random_state,
                     ),
                 ),
             ]
         ),
     }
 
-    for name, pipe in tqdm(models.items(), total=len(models), desc="Fitting models", unit="model", dynamic_ncols=True):
+    for pipe in tqdm(models.values(), desc="Fitting models", unit="model"):
         pipe.fit(X_train, y_train)
     return models
 
 
-def evaluate_models(models: Dict[str, Pipeline], X_test: pd.DataFrame, y_test: pd.Series) -> Dict[str, Dict[str, object]]:
-    results: Dict[str, Dict[str, object]] = {}
-    for name, model in tqdm(models.items(), total=len(models), desc="Evaluating models", unit="model", dynamic_ncols=True):
-        pred = model.predict(X_test)
-        results[name] = {
-            "f1": float(f1_score(y_test, pred, zero_division=0)),
-            "precision": float(precision_score(y_test, pred, zero_division=0)),
-            "recall": float(recall_score(y_test, pred, zero_division=0)),
-            "confusion_matrix": confusion_matrix(y_test, pred, labels=[0, 1]).tolist(),
-            "classification_report": classification_report(y_test, pred, output_dict=True, zero_division=0),
-        }
+def binary_metrics(truth, predicted) -> Dict[str, object]:
+    return {
+        "n": len(truth),
+        "f1": float(f1_score(truth, predicted, zero_division=0)),
+        "precision": float(precision_score(truth, predicted, zero_division=0)),
+        "recall": float(recall_score(truth, predicted, zero_division=0)),
+        "confusion_matrix": confusion_matrix(truth, predicted, labels=[0, 1]).tolist(),
+        "classification_report": classification_report(
+            truth, predicted, labels=[0, 1], output_dict=True, zero_division=0
+        ),
+    }
+
+
+def sequence_predictions(probabilities, labels, groups) -> pd.DataFrame:
+    """Apply the offline product alert policy with a fresh state for each clip."""
+    windows = pd.DataFrame({
+        "probability": np.asarray(probabilities),
+        "label": np.asarray(labels),
+        "sequence_id": np.asarray(groups),
+    })
+    records = []
+    for group_id, clip in windows.groupby("sequence_id"):
+        summary = postprocess_window_probabilities(clip["probability"])["summary"]
+        records.append({
+            "sequence_id": group_id,
+            "label": int(clip["label"].iloc[0]),
+            "predicted_label": int(summary["alert"]) if len(clip) >= AlertConfig().min_positive_run else None,
+            "decision": summary["decision"],
+            "n_windows": len(clip),
+            "n_events": summary["n_events"],
+            "max_probability": summary["max_window_probability"],
+        })
+    return pd.DataFrame(records)
+
+
+def evaluate_models(models, X_test, y_test, groups_test, output_dir: Path) -> Dict[str, dict]:
+    results = {}
+    predictions = []
+    for name, model in models.items():
+        prob = model.predict_proba(X_test)[:, 1]
+        clips = sequence_predictions(prob, y_test, groups_test)
+        predictions.append(clips.assign(model=name))
+        # Legacy consumers expect raw window metrics at the top level.
+        metrics = binary_metrics(y_test, prob >= AlertConfig().window_threshold)
+        eligible = clips.dropna(subset=["predicted_label"])
+        metrics["sequence"] = (
+            binary_metrics(eligible["label"], eligible["predicted_label"].astype(int))
+            if len(eligible) else {"n": 0, "confusion_matrix": None}
+        )
+        metrics["sequence"]["abstained"] = len(clips) - len(eligible)
+        results[name] = metrics
+    pd.concat(predictions, ignore_index=True).to_csv(output_dir / "sequence_predictions.csv", index=False)
     return results
 
 
@@ -610,7 +301,7 @@ def maybe_export_feature_importance(output_dir: Path, model_name: str, model: Pi
     imp.to_csv(output_dir / f"{model_name}_feature_importance.csv", index=False)
 
 
-def main() -> None:
+def main(argv=None) -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--data_root", type=Path, required=True, help="Root folder containing FallVision CSV files")
     parser.add_argument("--output_dir", type=Path, required=True, help="Where to save features, metrics, and model artifacts")
@@ -619,7 +310,12 @@ def main() -> None:
     parser.add_argument("--conf_threshold", type=float, default=0.20, help="Minimum keypoint confidence used for geometry")
     parser.add_argument("--max_files", type=int, default=None, help="Optional cap on number of CSV files for quick tests")
     parser.add_argument("--no_frame_diagnostics", action="store_true", help="Skip collecting/saving per-frame diagnostics to reduce runtime and output size")
-    args = parser.parse_args()
+    parser.add_argument("--seed", type=int, default=42, help="Seed for sequence splitting and estimators")
+    parser.add_argument("--test_size", type=float, default=0.2, help="Held-out fraction per class")
+    parser.add_argument("--model", choices=["rf", "logreg"], default="rf", help="Model to export, chosen before evaluation")
+    args = parser.parse_args(argv)
+    if not 0 <= args.seed < 2**32:
+        parser.error("seed must be a non-negative 32-bit integer")
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -639,18 +335,25 @@ def main() -> None:
     if X.empty:
         raise SystemExit("No usable training windows found. Check your folder structure and CSV files.")
 
-    train_idx, test_idx = make_split(X, y, g)
+    train_idx, test_idx = make_split(X, y, g, args.test_size, args.seed)
     X_train, X_test = X.iloc[train_idx], X.iloc[test_idx]
     y_train, y_test = y.iloc[train_idx], y.iloc[test_idx]
     g_train, g_test = g.iloc[train_idx], g.iloc[test_idx]
 
-    models = fit_models(X_train, y_train)
-    results = evaluate_models(models, X_test, y_test)
-
-    best_name = max(results, key=lambda name: results[name]["f1"])
+    selected = args.model
+    models = fit_models(X_train, y_train, random_state=args.seed)
+    results = evaluate_models(models, X_test, y_test, g_test, args.output_dir)
 
     X.to_csv(args.output_dir / "features.csv", index=False)
-    pd.DataFrame(seq.metadata).to_csv(args.output_dir / "window_metadata.csv", index=False)
+    metadata = pd.DataFrame(seq.metadata)
+    metadata["split"] = "train"
+    metadata.loc[test_idx, "split"] = "test"
+    metadata.to_csv(args.output_dir / "window_metadata.csv", index=False)
+    manifest = metadata.groupby(
+        ["sequence_id", "source_file", "scenario", "label", "split"], as_index=False
+    ).agg(n_windows=("window_index", "size"))
+    manifest["pose_sha256"] = manifest["sequence_id"].map(seq.pose_hashes)
+    manifest.to_csv(args.output_dir / "sequence_manifest.csv", index=False)
     if not args.no_frame_diagnostics:
         pd.DataFrame(seq.frame_diagnostics).to_csv(args.output_dir / "frame_diagnostics.csv", index=False)
 
@@ -677,15 +380,51 @@ def main() -> None:
             "n_fall": int((y == 1).sum()),
         },
         "results": results,
-        "best_model": best_name,
+        "best_model": selected,
+        "model_selection": "fixed_before_evaluation",
+        "window_local": True,
+        "seed": args.seed,
+        "test_size": args.test_size,
+        "alert_config": AlertConfig().to_dict(),
+        "max_files": args.max_files,
+        "sequence_counts": pd.crosstab(manifest["label"], manifest["split"]).to_dict(),
+        "versions": {
+            "python": platform.python_version(),
+            "numpy": np.__version__,
+            "pandas": pd.__version__,
+            "scikit_learn": sklearn.__version__,
+            "joblib": joblib.__version__,
+        },
+        "limitations": [
+            "Windows inherit clip labels. Only sequence metrics use the offline alert policy.",
+            "The split separates clips. Subjects and recording environments may overlap.",
+            "The six bundled clips exercise the pipeline only and cannot establish accuracy.",
+        ],
     }
 
     with open(args.output_dir / "metrics.json", "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2)
 
-    print(f"Best model: {best_name}")
-    print(json.dumps(results[best_name], indent=2))
+    bundle = {
+        "bundle_type": "poseguard_baseline_bundle",
+        "model_name": selected,
+        "model": models[selected],
+        "config": {key: summary[key] for key in ("window", "stride", "conf_threshold", "window_local")},
+        "feature_columns": list(X.columns),
+        "label_map": {0: "no_fall", 1: "fall"},
+        "metrics_summary": results[selected],
+        "versions": summary["versions"],
+        "limitations": summary["limitations"],
+    }
+    joblib.dump(bundle, args.output_dir / "baseline_bundle.joblib")
+    print(f"Exported {selected} from {g_train.nunique()} training clips. Held out {g_test.nunique()} clips.")
+    print("The six bundled clips are for smoke testing only.")
+    print("Sequence confusion matrix, rows=true and columns=predicted [no_fall, fall]")
+    print(results[selected]["sequence"]["confusion_matrix"])
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc

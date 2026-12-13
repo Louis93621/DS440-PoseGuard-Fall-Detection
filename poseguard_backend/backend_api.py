@@ -4,6 +4,7 @@ import asyncio
 import queue
 import threading
 import time
+from contextlib import asynccontextmanager
 from dataclasses import asdict, is_dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -37,7 +38,7 @@ class ConnectionManager:
         async with self._lock:
             for websocket in list(self._connections):
                 try:
-                    await websocket.send_json(payload)
+                    await asyncio.wait_for(websocket.send_json(payload), timeout=0.5)
                 except Exception:
                     dead_connections.append(websocket)
             for websocket in dead_connections:
@@ -74,6 +75,7 @@ class BackendState:
 
         self._lock = threading.Lock()
         self.started_at = datetime.now(timezone.utc).isoformat()
+        self.inference_input_drops = 0
         self.latest_pose: Optional[Dict[str, Any]] = None
         self.latest_inference: Optional[Dict[str, Any]] = None
         self.latest_event: Optional[Dict[str, Any]] = None
@@ -126,7 +128,7 @@ class BackendState:
         )
         camera_ok = bool(self.camera_source and self.camera_source.connected and self.camera_source.is_alive())
         pose_ok = bool(self.pose_worker and self.pose_worker.is_alive())
-        inference_ok = True if self.inference_worker is None else bool(self.inference_worker.is_alive())
+        inference_ok = self.inference_worker is None or self.inference_ready()
         alert_ok = True if self.alert_service is None else bool(self.alert_service.is_alive())
         return recent_pose and camera_ok and pose_ok and inference_ok and alert_ok
 
@@ -159,6 +161,7 @@ class BackendState:
             "alert_service": alert_status,
             "frame_queue_size": self.input_frame_queue.qsize() if self.input_frame_queue is not None else None,
             "pose_queue_size": self.output_pose_queue.qsize() if self.output_pose_queue is not None else None,
+            "inference_input_drops": self.inference_input_drops,
             "inference_input_queue_size": self.inference_input_queue.qsize() if self.inference_input_queue is not None else None,
             "inference_output_queue_size": self.inference_output_queue.qsize() if self.inference_output_queue is not None else None,
         }
@@ -207,6 +210,9 @@ class BackendState:
             last_inference_received_at_ms = self.last_inference_received_at_ms
             last_event_received_at_ms = self.last_event_received_at_ms
 
+        if latest_event and self.event_manager and latest_event.get("state") == "CONFIRMED":
+            # Alert log writes complete asynchronously, after the transition.
+            latest_event = self.event_manager.get_event(latest_event["event_id"]) or latest_event
         return {
             "started_at": self.started_at,
             "ready": self.ready(),
@@ -235,7 +241,7 @@ async def _pose_queue_bridge(app: FastAPI) -> None:
             pose_frame = await asyncio.to_thread(pose_output_queue.get, True, 0.5)
             payload = state.update_pose(pose_frame)
             if inference_input_queue is not None:
-                put_latest(inference_input_queue, pose_frame)
+                state.inference_input_drops += put_latest(inference_input_queue, pose_frame)
 
             await ws_manager.broadcast(
                 {
@@ -284,6 +290,13 @@ async def _inference_queue_bridge(app: FastAPI) -> None:
         try:
             inference_result = await asyncio.to_thread(inference_output_queue.get, True, 0.5)
             payload = state.update_inference(inference_result)
+            # Persist confirmations and queue notifications before waiting on UI clients.
+            transitions = event_manager.process_inference(payload) if event_manager else []
+            for transition in transitions:
+                state.update_event(transition.event)
+                if transition.should_notify and alert_service is not None:
+                    alert_service.enqueue_event(transition.event, transition.to_dict())
+
             await ws_manager.broadcast(
                 {
                     "type": "inference_result",
@@ -292,20 +305,14 @@ async def _inference_queue_bridge(app: FastAPI) -> None:
                 }
             )
 
-            if event_manager is not None:
-                transitions = event_manager.process_inference(payload)
-                for transition in transitions:
-                    transition_payload = transition.to_dict() if hasattr(transition, "to_dict") else dict(transition)
-                    event_payload = state.update_event(transition_payload["event"])
-                    if transition_payload.get("should_notify") and alert_service is not None:
-                        alert_service.enqueue_event(event_payload, transition_payload)
-                    await ws_manager.broadcast(
-                        {
-                            "type": "fall_event",
-                            "ts_ms": int(time.time() * 1000),
-                            "data": transition_payload,
-                        }
-                    )
+            for transition in transitions:
+                await ws_manager.broadcast(
+                    {
+                        "type": "fall_event",
+                        "ts_ms": int(time.time() * 1000),
+                        "data": transition.to_dict(),
+                    }
+                )
         except queue.Empty:
             await asyncio.sleep(0.05)
         except asyncio.CancelledError:  # pragma: no cover
@@ -332,7 +339,22 @@ def create_app(
     alert_service: Optional[AlertService] = None,
     reviewer_dashboard_dir: Optional[str] = None,
 ) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        app.state.pose_bridge_task = asyncio.create_task(_pose_queue_bridge(app))
+        tasks = [app.state.pose_bridge_task]
+        if inference_output_queue is not None:
+            app.state.inference_bridge_task = asyncio.create_task(_inference_queue_bridge(app))
+            tasks.append(app.state.inference_bridge_task)
+        try:
+            yield
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
     app = FastAPI(
+        lifespan=lifespan,
         title="PoseGuard Backend API",
         version="0.5.0",
         description="Edge-first real-time backend with reviewer dashboard for privacy-preserving fall detection.",
@@ -350,23 +372,6 @@ def create_app(
     reviewer_path = Path(reviewer_dashboard_dir).expanduser().resolve() if reviewer_dashboard_dir else None
     if reviewer_path and reviewer_path.exists():
         app.mount("/reviewer", StaticFiles(directory=str(reviewer_path), html=True), name="reviewer")
-
-    @app.on_event("startup")
-    async def on_startup() -> None:
-        app.state.pose_bridge_task = asyncio.create_task(_pose_queue_bridge(app))
-        if inference_output_queue is not None:
-            app.state.inference_bridge_task = asyncio.create_task(_inference_queue_bridge(app))
-
-    @app.on_event("shutdown")
-    async def on_shutdown() -> None:
-        for task_name in ["pose_bridge_task", "inference_bridge_task"]:
-            task = getattr(app.state, task_name, None)
-            if task is not None:
-                task.cancel()
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    pass
 
     @app.get("/")
     async def root() -> Dict[str, Any]:

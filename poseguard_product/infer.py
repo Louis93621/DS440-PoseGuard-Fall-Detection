@@ -6,12 +6,8 @@ This script loads a frozen baseline bundle (or a training output directory),
 runs one CSV sequence through the exact same preprocessing pipeline used in training,
 and then applies temporal alert post-processing to produce stable event-level alerts.
 
-Example:
-    python infer.py \
-      --artifacts "/Users/you/Desktop/DS 440 Project/Output_v2/baseline_bundle.joblib" \
-      --csv_path "/Users/you/Desktop/DS 440 Project/Fall_Dataset/Fall/Bed/f_mask_b_1_keypoints_csv/B_D_0001_keypoints.csv" \
-      --save_json "/Users/you/Desktop/DS 440 Project/predictions/B_D_0001_prediction.json" \
-      --save_window_csv "/Users/you/Desktop/DS 440 Project/predictions/B_D_0001_windows.csv"
+Example from the repository root:
+    python -m poseguard_product.infer --artifacts Output --csv_path sample_data/Fall/Bed/B_D_0001_keypoints.csv
 """
 from __future__ import annotations
 
@@ -19,14 +15,19 @@ import argparse
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from io import BytesIO
 from typing import Any, Dict, List, Optional
 
 import joblib
 import numpy as np
 import pandas as pd
 
-from poseguard_core import build_sequence_windows_from_csv
-from postprocess import AlertConfig, postprocess_window_probabilities
+if __package__:
+    from .poseguard_core import build_sequence_windows_from_csv
+    from .postprocess import AlertConfig, postprocess_window_probabilities
+else:
+    from poseguard_core import build_sequence_windows_from_csv
+    from postprocess import AlertConfig, postprocess_window_probabilities
 
 
 @dataclass
@@ -96,6 +97,7 @@ def load_baseline_artifacts(artifacts_path: Path) -> BaselineArtifacts:
                 "window": int(metrics.get("window", 30)),
                 "stride": int(metrics.get("stride", 10)),
                 "conf_threshold": float(metrics.get("conf_threshold", 0.20)),
+                "window_local": bool(metrics.get("window_local", False)),
             },
             metrics_summary=metrics.get("results", {}).get(model_name, {}),
             label_map={0: "no_fall", 1: "fall"},
@@ -105,7 +107,7 @@ def load_baseline_artifacts(artifacts_path: Path) -> BaselineArtifacts:
     if not isinstance(bundle, dict) or bundle.get("bundle_type") != "poseguard_baseline_bundle":
         raise ValueError(
             "The provided file is not a supported baseline bundle. "
-            "Run freeze_baseline.py first or pass the training output directory."
+            "Run train_fallvision_baseline_tqdm.py first or pass the training output directory."
         )
 
     return BaselineArtifacts(
@@ -119,38 +121,34 @@ def load_baseline_artifacts(artifacts_path: Path) -> BaselineArtifacts:
 
 
 def align_feature_columns(window_features: pd.DataFrame, feature_columns: List[str]) -> pd.DataFrame:
-    aligned = window_features.copy()
-    for col in feature_columns:
-        if col not in aligned.columns:
-            aligned[col] = np.nan
-    extra_cols = [c for c in aligned.columns if c not in feature_columns]
-    if extra_cols:
-        aligned = aligned.drop(columns=extra_cols)
-    return aligned[feature_columns].copy()
+    missing = set(feature_columns) - set(window_features)
+    if not feature_columns or missing or len(set(feature_columns)) != len(feature_columns):
+        raise ValueError(f"Invalid model feature schema, missing columns: {sorted(missing)}")
+    return window_features.loc[:, feature_columns]
 
 
 def predict_positive_class_probabilities(model: Any, X: pd.DataFrame) -> np.ndarray:
+    classes = list(getattr(model, "classes_", [0, 1]))
+    if len(classes) != 2 or set(classes) != {0, 1}:
+        raise ValueError("Expected classes 0 (no fall) and 1 (fall)")
     if hasattr(model, "predict_proba"):
-        probs = model.predict_proba(X)
-        if probs.ndim != 2 or probs.shape[1] < 2:
-            raise ValueError("predict_proba did not return a 2-class probability matrix.")
-        return np.asarray(probs[:, 1], dtype=float)
-
-    if hasattr(model, "decision_function"):
-        scores = np.asarray(model.decision_function(X), dtype=float)
-        return 1.0 / (1.0 + np.exp(-scores))
-
-    preds = np.asarray(model.predict(X), dtype=float)
-    return np.clip(preds, 0.0, 1.0)
+        probs = np.asarray(model.predict_proba(X), dtype=float)
+        if probs.shape != (len(X), 2):
+            raise ValueError("Expected a binary probability matrix, one row per window")
+        if (not np.isfinite(probs).all() or (probs < 0).any() or (probs > 1).any()
+                or not np.allclose(probs.sum(axis=1), 1)):
+            raise ValueError("Invalid model probabilities")
+        return probs[:, classes.index(1)]
+    raise ValueError("PoseGuard requires a binary classifier with predict_proba")
 
 
 def predict_sequence(
-    csv_path: Path,
+    csv_path: Path | BytesIO,
     artifacts: BaselineArtifacts,
     alert_config: Optional[AlertConfig] = None,
 ) -> PredictionResult:
-    csv_path = Path(csv_path)
-    sequence_id = csv_path.stem
+    source = Path(csv_path.name) if isinstance(csv_path, BytesIO) else Path(csv_path)
+    sequence_id = source.stem
 
     wide_df, frame_feats, window_features, window_meta = build_sequence_windows_from_csv(
         csv_path=csv_path,
@@ -158,8 +156,11 @@ def predict_sequence(
         stride=int(artifacts.config["stride"]),
         conf_threshold=float(artifacts.config["conf_threshold"]),
         collect_diag=False,
+        window_local=bool(artifacts.config.get("window_local", False)),
     )
 
+    if len(wide_df) < int(artifacts.config["window"]):
+        raise ValueError("Insufficient frames for a full model window")
     X = align_feature_columns(window_features, artifacts.feature_columns)
     fall_probabilities = predict_positive_class_probabilities(artifacts.model, X)
 
@@ -191,7 +192,7 @@ def predict_sequence(
     }
 
     return PredictionResult(
-        csv_path=str(csv_path),
+        csv_path=source.name,
         model_name=artifacts.model_name,
         sequence_id=sequence_id,
         wide_sequence=wide_df,
@@ -213,7 +214,7 @@ def save_prediction_outputs(
         save_json = Path(save_json)
         save_json.parent.mkdir(parents=True, exist_ok=True)
         with open(save_json, "w", encoding="utf-8") as f:
-            json.dump(result.to_serializable(), f, indent=2)
+            json.dump(result.to_serializable(), f, indent=2, allow_nan=False)
 
     if save_window_csv is not None:
         save_window_csv = Path(save_window_csv)

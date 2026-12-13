@@ -24,6 +24,6 @@ streamlit run app.py
 ```
 
 ## Notes
-If you want the **Product Console** page to auto-detect the baseline bundle, place `baseline_bundle.joblib` inside this folder or use the custom path input.
+If you want the **Product Console** page to auto-detect the baseline bundle, use `../Output/baseline_bundle.joblib` or place a trusted model inside this folder. See [the project quick start](../README.md).
 
-The **Live Backend** page expects the FastAPI backend to be running on `http://127.0.0.1:8000` unless you override the base URL in the page controls.
+The **Live Backend** page expects the FastAPI backend to be running on `http://127.0.0.1:8010` unless you override the base URL in the page controls.

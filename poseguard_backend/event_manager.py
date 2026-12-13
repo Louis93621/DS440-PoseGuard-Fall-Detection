@@ -259,6 +259,7 @@ class EventManager:
             "confirmed_events": 0,
             "cooldown_suppressions": 0,
             "candidate_resets": 0,
+            "stale_windows": 0,
         }
 
     def get_status(self) -> Dict[str, Any]:
@@ -285,29 +286,51 @@ class EventManager:
                 return self._current_event.to_dict()
         return self.store.get_event(event_id)
 
-    def acknowledge_event(self, event_id: str) -> Optional[Dict[str, Any]]:
+    def mark_notified(self, event_id: str) -> None:
+        """Called only after the mock notifier actually completes its output."""
         with self._lock:
-            if self._current_event is not None and self._current_event.event_id == event_id:
-                self._current_event.ack_status = "ACKNOWLEDGED"
-                self._current_event.last_updated_ts_ms = int(time.time() * 1000)
-                self.store.upsert_event(self._current_event)
-                return self._current_event.to_dict()
-        return self.store.update_ack_status(event_id, "ACKNOWLEDGED")
+            event = self._current_event
+            if event is not None and event.event_id == event_id:
+                event.notified = True
+                self.store.upsert_event(event)
+                payload = event.to_dict()
+            else:
+                payload = self.store.get_event(event_id)
+                if not payload or payload["state"] != "CONFIRMED":
+                    return
+                payload["notified"] = True
+                self.store.upsert_event(ManagedFallEvent(**payload))
+            if self._last_confirmed_event and self._last_confirmed_event["event_id"] == event_id:
+                self._last_confirmed_event = payload
+
+    def acknowledge_event(self, event_id: str) -> Optional[Dict[str, Any]]:
+        return self._review_event(event_id, "ACKNOWLEDGED")
 
     def dismiss_event(self, event_id: str) -> Optional[Dict[str, Any]]:
+        return self._review_event(event_id, "DISMISSED")
+
+    def _review_event(self, event_id: str, status: str) -> Optional[Dict[str, Any]]:
         with self._lock:
-            if self._current_event is not None and self._current_event.event_id == event_id:
-                self._current_event.ack_status = "DISMISSED"
-                self._current_event.last_updated_ts_ms = int(time.time() * 1000)
-                self._current_event.closed_at_ts_ms = self._current_event.last_updated_ts_ms
-                self.store.upsert_event(self._current_event)
-                payload = self._current_event.to_dict()
+            event = self._current_event
+            if event is not None and event.event_id == event_id:
+                if event.state != "CONFIRMED":
+                    return None
+                ts_ms = int(time.time() * 1000)
+                event.ack_status = status
+                event.last_updated_ts_ms = ts_ms
+                event.metadata["ack_updated_at_ts_ms"] = ts_ms
+                if status == "DISMISSED":
+                    event.closed_at_ts_ms = ts_ms
+                    self._current_event = None
+                    self._state = "NORMAL"
+                    self._cooldown_until_ms = ts_ms + self.cooldown_ms
+                self.store.upsert_event(event)
+                payload = event.to_dict()
+            else:
+                payload = self.store.update_ack_status(event_id, status)
+            if payload and self._last_confirmed_event and self._last_confirmed_event["event_id"] == event_id:
                 self._last_confirmed_event = copy.deepcopy(payload)
-                self._current_event = None
-                self._state = "NORMAL"
-                self._cooldown_until_ms = payload["closed_at_ts_ms"] + self.cooldown_ms
-                return payload
-        return self.store.update_ack_status(event_id, "DISMISSED")
+            return payload
 
     def process_inference(self, inference_result: Dict[str, Any]) -> List[EventTransition]:
         if hasattr(inference_result, "to_dict"):
@@ -315,23 +338,39 @@ class EventManager:
         else:
             inference = dict(inference_result)
 
-        now_ts_ms = int(inference.get("end_ts_ms") or inference.get("ts_ms") or time.time() * 1000)
+        now_ts_ms = int(inference.get("end_ts_ms", inference.get("ts_ms", time.time() * 1000)))
         threshold = float(self.threshold if self.threshold is not None else inference.get("threshold", 0.5))
-        probability = float(inference.get("fall_probability", 0.0) or 0.0)
+        probability = float(inference["fall_probability"])
+        if not (0 <= probability <= 1 and 0 <= threshold <= 1):
+            raise ValueError("Probability and threshold must be in [0, 1]")
         is_positive = probability >= threshold
 
         with self._lock:
             transitions: List[EventTransition] = []
 
-            if self._current_event is not None:
-                gap = now_ts_ms - int(self._current_event.end_ts_ms)
-                if gap > self.event_gap_ms:
-                    transitions.extend(self._reset_candidate_locked(now_ts_ms, reason="gap_timeout"))
+            current = self._current_event
+            if current is not None:
+                gap = now_ts_ms - current.end_ts_ms
+                index = int(inference.get("window_index", current.last_window_index + 1))
+                changed = (
+                    current.camera_id != inference.get("camera_id", current.camera_id)
+                    or current.person_id != inference.get("person_id", current.person_id)
+                    or current.metadata["segment_id"] != inference.get("segment_id", 0)
+                )
+                if not changed and (gap < 0 or index <= current.last_window_index):
+                    self._stats["stale_windows"] += 1
+                    return []
+                if changed or index != current.last_window_index + 1 or gap > self.event_gap_ms:
+                    reason = "gap_timeout" if gap > self.event_gap_ms else "stream_discontinuity"
+                    if current.state == "CONFIRMED":
+                        transitions.append(self._close_confirmed_locked(now_ts_ms, reason))
+                    else:
+                        transitions.extend(self._reset_candidate_locked(now_ts_ms, reason=reason))
 
             if self._state == "NORMAL" and self._in_cooldown_locked(now_ts_ms):
                 if is_positive:
                     self._stats["cooldown_suppressions"] += 1
-                return []
+                return transitions
 
             if self._state == "NORMAL":
                 if is_positive:
@@ -392,35 +431,26 @@ class EventManager:
                 return transitions
 
             if self._state == "CONFIRMED":
-                self.store.upsert_event(self._current_event)
                 if not is_positive and self._current_event.negative_windows >= self.confirmed_clear_negative_windows:
-                    self._current_event.closed_at_ts_ms = now_ts_ms
-                    self._current_event.last_updated_ts_ms = now_ts_ms
+                    transitions.append(self._close_confirmed_locked(now_ts_ms, "confirmed_event_closed_cooldown_started"))
+                else:
                     self.store.upsert_event(self._current_event)
-                    payload = copy.deepcopy(self._current_event.to_dict())
-                    self._last_confirmed_event = copy.deepcopy(payload)
-                    self._cooldown_until_ms = now_ts_ms + self.cooldown_ms
-                    transitions.append(
-                        EventTransition(
-                            transition="closed",
-                            state="CONFIRMED",
-                            reason="confirmed_event_closed_cooldown_started",
-                            ts_ms=now_ts_ms,
-                            event=payload,
-                            should_notify=False,
-                            persisted=True,
-                            cooldown_until_ms=self._cooldown_until_ms,
-                        )
-                    )
-                    self._current_event = None
-                    self._state = "NORMAL"
-                    self._stats["transitions"] += 1
-                return transitions
-
+                    self._last_confirmed_event = self._current_event.to_dict()
             return transitions
 
+    def _close_confirmed_locked(self, ts_ms: int, reason: str) -> EventTransition:
+        event = self._current_event
+        assert event is not None and event.state == "CONFIRMED"
+        event.closed_at_ts_ms = event.last_updated_ts_ms = ts_ms
+        self.store.upsert_event(event)
+        self._last_confirmed_event = event.to_dict()
+        self._cooldown_until_ms = ts_ms + self.cooldown_ms
+        self._current_event = None
+        self._state = "NORMAL"
+        return self._transition_locked("closed", reason, event, ts_ms, persisted=True)
+
     def _create_event_locked(self, inference: Dict[str, Any], threshold: float) -> ManagedFallEvent:
-        ts_ms = int(inference.get("end_ts_ms") or inference.get("ts_ms") or time.time() * 1000)
+        ts_ms = int(inference.get("end_ts_ms", inference.get("ts_ms", time.time() * 1000)))
         event_id = f"evt_{time.strftime('%Y%m%d_%H%M%S', time.localtime(ts_ms / 1000.0))}_{uuid.uuid4().hex[:8]}"
         return ManagedFallEvent(
             event_id=event_id,
@@ -434,7 +464,7 @@ class EventManager:
             closed_at_ts_ms=None,
             first_window_index=int(inference.get("window_index", 0) or 0),
             last_window_index=int(inference.get("window_index", 0) or 0),
-            start_ts_ms=int(inference.get("start_ts_ms", ts_ms) or ts_ms),
+            start_ts_ms=int(inference.get("start_ts_ms", ts_ms)),
             end_ts_ms=int(inference.get("end_ts_ms", ts_ms) or ts_ms),
             start_frame_id=int(inference.get("start_frame_id", 0) or 0),
             end_frame_id=int(inference.get("end_frame_id", 0) or 0),
@@ -446,6 +476,7 @@ class EventManager:
             notified=False,
             last_updated_ts_ms=ts_ms,
             metadata={
+                "segment_id": inference.get("segment_id", 0),
                 "model_name": inference.get("model_name"),
                 "source_fps": inference.get("source_fps"),
                 "feature_count": inference.get("feature_count"),
@@ -460,8 +491,8 @@ class EventManager:
         is_positive: bool,
         now_ts_ms: int,
     ) -> None:
-        event.last_window_index = int(inference.get("window_index", event.last_window_index) or event.last_window_index)
-        event.end_ts_ms = int(inference.get("end_ts_ms", event.end_ts_ms) or event.end_ts_ms)
+        event.last_window_index = int(inference.get("window_index", event.last_window_index + 1))
+        event.end_ts_ms = now_ts_ms
         event.end_frame_id = int(inference.get("end_frame_id", event.end_frame_id) or event.end_frame_id)
         event.last_probability = float(probability)
         event.peak_probability = max(float(event.peak_probability), float(probability))
@@ -471,6 +502,8 @@ class EventManager:
             event.negative_windows = 0
         else:
             event.negative_windows += 1
+            if event.state != "CONFIRMED":
+                event.positive_windows = 0
 
     def _transition_locked(
         self,
@@ -482,10 +515,6 @@ class EventManager:
         should_notify: bool = False,
         persisted: bool = False,
     ) -> EventTransition:
-        if should_notify:
-            event.notified = True
-            event.last_updated_ts_ms = ts_ms
-            self.store.upsert_event(event)
         self._stats["transitions"] += 1
         return EventTransition(
             transition=transition,

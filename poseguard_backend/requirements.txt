@@ -1,8 +1,7 @@
-fastapi>=0.115
-uvicorn[standard]>=0.30
-opencv-python>=4.10
-mediapipe>=0.10
-numpy>=1.26
-pandas>=2.2
-joblib>=1.4
-scikit-learn>=1.4
+-r ../requirements.txt
+fastapi>=0.115,<1
+uvicorn[standard]>=0.30,<1
+# Later releases drop mp.solutions. Install one cv2 provider.
+mediapipe==0.10.21
+opencv-contrib-python==4.11.0.86
+protobuf>=4.25.3,<5

@@ -26,17 +26,19 @@ The backend simulates a live fall detection service using:
 
 ## Run
 
+Read [streaming assumptions and test commands](../docs/live.md) before interpreting alerts. Run these commands from this directory.
+
 ### Fall
 ```bash
-python main.py "../sample_data/Fall/Bed/B_D_0001.mp4"   --baseline-bundle "../Output/baseline_bundle.joblib"   --target-fps 12   --threshold 0.50   --events-db "./data/poseguard_events.db"   --alert-log "./data/poseguard_alerts.jsonl"
+python main.py "../sample_data/Fall/Bed/B_D_0001.mp4"   --baseline-bundle "../Output/baseline_bundle.joblib"   --target-fps 30 --preserve-frames --port 8010   --threshold 0.50   --events-db "./data/poseguard_events.db"   --alert-log "./data/poseguard_alerts.jsonl"
 ```
 ### No Fall
 ```bash
-python main.py "../sample_data/No Fall/Bed/B_N_60.mp4"   --baseline-bundle "../Output/baseline_bundle.joblib"   --target-fps 12   --threshold 0.50   --events-db "./data/poseguard_events.db"   --alert-log "./data/poseguard_alerts.jsonl"
+python main.py "../sample_data/No Fall/Bed/B_N_60.mp4"   --baseline-bundle "../Output/baseline_bundle.joblib"   --target-fps 30 --preserve-frames --port 8010   --threshold 0.50   --events-db "./data/poseguard_events.db"   --alert-log "./data/poseguard_alerts.jsonl"
 ```
 
 ## Review URLs
-- Docs: `http://127.0.0.1:8000/docs`
-- Reviewer dashboard: `http://127.0.0.1:8000/reviewer/`
-- Status: `http://127.0.0.1:8000/api/v1/status`
-- Events: `http://127.0.0.1:8000/api/v1/events`
+- Docs: `http://127.0.0.1:8010/docs`
+- Reviewer dashboard: `http://127.0.0.1:8010/reviewer/`
+- Status: `http://127.0.0.1:8010/api/v1/status`
+- Events: `http://127.0.0.1:8010/api/v1/events`

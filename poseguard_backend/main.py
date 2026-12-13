@@ -18,6 +18,7 @@ def build_app(
     video_path: str,
     *,
     target_fps: float = 12.0,
+    preserve_frames: bool = False,
     baseline_bundle_path: str | None = None,
     inference_threshold: float = 0.50,
     events_db_path: str = "./data/poseguard_events.db",
@@ -37,6 +38,7 @@ def build_app(
         target_fps=target_fps,
         camera_id="living_room_cam_1",
         loop=True,
+        preserve_frames=preserve_frames,
     )
 
     pose_worker = PoseExtractorWorker(
@@ -64,7 +66,7 @@ def build_app(
             cooldown_ms=cooldown_ms,
             min_confirm_probability=min_confirm_probability,
         )
-        alert_service = AlertService(log_path=alert_log_path)
+        alert_service = AlertService(log_path=alert_log_path, on_sent=event_manager.mark_notified)
 
     state = BackendState(
         camera_source=camera,
@@ -100,8 +102,13 @@ if __name__ == "__main__":
         help="Path to baseline_bundle.joblib. If omitted, only pose streaming runs.",
     )
     parser.add_argument("--host", type=str, default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8000)
-    parser.add_argument("--target-fps", type=float, default=12.0)
+    parser.add_argument("--port", type=int, default=8010)
+    parser.add_argument("--target-fps", type=float, default=30.0)
+    parser.add_argument(
+        "--preserve-frames",
+        action="store_true",
+        help="Wait for the pose extractor when its input queue fills. Replay may run slower than real time.",
+    )
     parser.add_argument("--threshold", type=float, default=0.50, help="Fall probability threshold.")
     parser.add_argument("--events-db", type=str, default="./data/poseguard_events.db", help="SQLite file for persisted fall events.")
     parser.add_argument("--alert-log", type=str, default="./data/poseguard_alerts.jsonl", help="JSONL log file for the mock notifier.")
@@ -129,6 +136,7 @@ if __name__ == "__main__":
     app, camera, pose_worker, inference_worker, event_store, event_manager, alert_service = build_app(
         video_path,
         target_fps=args.target_fps,
+        preserve_frames=args.preserve_frames,
         baseline_bundle_path=baseline_bundle,
         inference_threshold=args.threshold,
         events_db_path=events_db,

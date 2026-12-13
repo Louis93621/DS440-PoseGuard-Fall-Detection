@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import json
 import sys
-import tempfile
+from io import BytesIO
+from html import escape
 import time
 from datetime import datetime
 from pathlib import Path
@@ -50,7 +51,7 @@ def load_css() -> None:
 
 
 @st.cache_resource(show_spinner=False)
-def load_artifacts_cached(artifacts_path: str):
+def load_artifacts_cached(artifacts_path: str, revision: tuple):
     return load_baseline_artifacts(Path(artifacts_path).expanduser())
 
 
@@ -68,7 +69,7 @@ def discover_csv_catalog(data_root: str) -> pd.DataFrame:
             {
                 "label": parts[0] if len(parts) > 0 else "Unknown",
                 "scene": parts[1] if len(parts) > 1 else "Unknown",
-                "pack": parts[2] if len(parts) > 2 else "",
+                "pack": parts[2] if len(parts) > 3 else "Default",
                 "filename": csv_path.name,
                 "relative_path": str(rel),
                 "path": str(csv_path),
@@ -82,9 +83,23 @@ def discover_csv_catalog(data_root: str) -> pd.DataFrame:
     return df.sort_values(["label", "scene", "pack", "filename"]).reset_index(drop=True)
 
 
-@st.cache_data(show_spinner=False)
+def file_revision(path: Path):
+    try:
+        info = path.stat()
+        return info.st_mtime_ns, info.st_size
+    except OSError:
+        return None
+
+
+def artifact_revision(path: str):
+    location = Path(path).expanduser()
+    if location.is_dir():
+        return tuple(file_revision(location / f) for f in ("metrics.json", "rf_model.joblib", "logreg_model.joblib"))
+    return file_revision(location)
+
+
 def load_prediction_metadata_summary(artifacts_path: str) -> Dict[str, Any]:
-    artifacts = load_artifacts_cached(artifacts_path)
+    artifacts = load_artifacts_cached(artifacts_path, artifact_revision(artifacts_path))
     return {
         "model_name": artifacts.model_name,
         "feature_count": len(artifacts.feature_columns),
@@ -95,17 +110,17 @@ def load_prediction_metadata_summary(artifacts_path: str) -> Dict[str, Any]:
     }
 
 
-@st.cache_data(show_spinner=False)
-def run_prediction_cached(
+def run_prediction(
     artifacts_path: str,
     csv_path: str,
+    upload,
     window_threshold: float,
     min_positive_run: int,
     merge_gap_windows: int,
     cooldown_windows: int,
     probability_smoothing: int,
 ):
-    artifacts = load_artifacts_cached(artifacts_path)
+    artifacts = load_artifacts_cached(artifacts_path, artifact_revision(artifacts_path))
     alert_config = AlertConfig(
         window_threshold=window_threshold,
         min_positive_run=min_positive_run,
@@ -113,7 +128,10 @@ def run_prediction_cached(
         cooldown_windows=cooldown_windows,
         probability_smoothing=probability_smoothing,
     )
-    return predict_sequence(Path(csv_path), artifacts, alert_config)
+    source = upload if upload is not None else Path(csv_path).expanduser()
+    if upload is not None:
+        upload.seek(0)
+    return predict_sequence(source, artifacts, alert_config)
 
 
 SVG_MAP = {
@@ -222,6 +240,7 @@ def sidebar_step(number: int, title: str, copy: str) -> None:
 
 def find_packaged_baseline() -> Optional[str]:
     candidates = [
+        APP_DIR.parent / "Output" / "baseline_bundle.joblib",
         APP_DIR / "baseline_bundle.joblib",
         APP_DIR / "models" / "baseline_bundle.joblib",
         APP_DIR / "artifacts" / "baseline_bundle.joblib",
@@ -326,7 +345,7 @@ def render_privacy_bar() -> None:
             <div class='pg-privacy-chips'>
                 <span class='pg-status-chip'>Local only</span>
                 <span class='pg-status-chip'>Keypoints only</span>
-                <span class='pg-status-chip'>Export-safe outputs</span>
+                <span class='pg-status-chip'>Review exports before sharing</span>
             </div>
         </div>
         """,
@@ -336,7 +355,7 @@ def render_privacy_bar() -> None:
 
 
 def render_status_banner(summary: Dict[str, Any], source_label: str, runtime_seconds: Optional[float] = None) -> None:
-    tone = "alert" if summary.get("alert") else "ok"
+    tone = "alert" if summary.get("alert") or summary.get("decision") == "Insufficient windows" else "ok"
     icon = "bell" if summary.get("alert") else "shield"
     runtime_chip = (
         f"<div class='pg-status-chip'>{fmt_float(runtime_seconds, 2)} s</div>"
@@ -350,7 +369,7 @@ def render_status_banner(summary: Dict[str, Any], source_label: str, runtime_sec
                 <div class='pg-icon-wrap'>{icon_svg(icon, size=18)}</div>
                 <div>
                     <div class='pg-status-title'>{summary['decision']}</div>
-                    <div class='pg-status-copy'>Source: {source_label}</div>
+                    <div class='pg-status-copy'>Source: {escape(source_label)}</div>
                 </div>
             </div>
             <div class='pg-status-right'>
@@ -367,7 +386,7 @@ def render_status_banner(summary: Dict[str, Any], source_label: str, runtime_sec
 
 
 def render_metric_grid(summary: Dict[str, Any], runtime_seconds: Optional[float] = None) -> None:
-    tone = "alert" if summary.get("alert") else "ok"
+    tone = "alert" if summary.get("alert") or summary.get("decision") == "Insufficient windows" else "ok"
     runtime_text = f"{fmt_float(runtime_seconds, 2)} s" if runtime_seconds is not None else "—"
     cards = [
         metric_card_html(
@@ -478,6 +497,7 @@ def render_sidebar() -> Dict[str, Any]:
             data_root = st.text_input(
                 "Dataset root",
                 key="pg_data_root",
+                value=str(APP_DIR.parent / "sample_data"),
                 placeholder="/Users/you/.../Fall_Dataset",
                 help="The app discovers all *_keypoints.csv files under this folder.",
             )
@@ -584,26 +604,13 @@ def render_sidebar() -> Dict[str, Any]:
 
 
 
-def write_uploaded_csv(upload) -> Path:
-    suffix = Path(upload.name).suffix or ".csv"
-    upload_sig = (upload.name, int(upload.size or 0))
-    if st.session_state.get("pg_upload_sig") != upload_sig:
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-            tmp.write(upload.getbuffer())
-            st.session_state["pg_upload_temp_path"] = tmp.name
-            st.session_state["pg_upload_sig"] = upload_sig
-    return Path(st.session_state["pg_upload_temp_path"])
-
-
-
 def resolve_prediction_source(controls: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
     source_mode = controls["source_mode"]
     if source_mode == "Upload single CSV":
         upload = controls["upload"]
         if upload is None:
             return None, None
-        temp_path = write_uploaded_csv(upload)
-        return str(temp_path), upload.name
+        return Path(upload.name).name, Path(upload.name).name
 
     csv_path = controls["resolved_csv_path"]
     if not csv_path:
@@ -675,13 +682,14 @@ def build_preflight_report(controls: Dict[str, Any], csv_path: Optional[str], so
         add_check("Input sequence", "fail", "No keypoint CSV sequence was selected.")
     else:
         csv_obj = Path(csv_path).expanduser()
-        if not csv_obj.exists() or not csv_obj.is_file():
+        upload = controls.get("upload")
+        if upload is None and not csv_obj.is_file():
             add_check("Input sequence", "fail", "The selected CSV path could not be found.")
         elif csv_obj.suffix.lower() != ".csv":
             add_check("Input sequence", "fail", "The selected file is not a CSV.")
         else:
             try:
-                preview = inspect_csv_preview(csv_obj)
+                preview = inspect_csv_preview(BytesIO(upload.getbuffer()) if upload is not None else csv_obj)
                 report["preview"] = preview
                 if preview["missing_columns"]:
                     add_check(
@@ -818,7 +826,7 @@ def format_exception_for_ui(exc: Exception) -> Dict[str, Any]:
     elif "not a supported baseline bundle" in lower or "metrics.json" in lower or "model not found" in lower:
         payload["problem"] = "The baseline artifacts could not be loaded."
         payload["suggestions"] = [
-            "Use baseline_bundle.joblib from freeze_baseline.py, or point to the full training output directory.",
+            "Use baseline_bundle.joblib from train_fallvision_baseline_tqdm.py, or point to the full training output directory.",
             "Confirm that metrics.json and the model joblib file are present if you are using an output folder.",
             "Run the system check to verify the bundle before analysis.",
         ]
@@ -891,7 +899,7 @@ def build_session_report(
         "baseline_metrics": bundle_summary.get("metrics", {}),
         "privacy_statement": "No raw video is stored. Playback is reconstructed from skeleton coordinates only.",
         "events": result.events,
-        "preflight": preflight or {},
+        "preflight": {k: preflight[k] for k in ("status", "ready") if preflight and k in preflight},
     }
 
 
@@ -1484,6 +1492,17 @@ if controls["artifacts_path"]:
         bundle_summary = None
 
 csv_path, source_label = resolve_prediction_source(controls)
+# A different upload can have the same name and size. Never reuse prior results.
+upload = controls.get("upload")
+revision = upload.file_id if upload is not None else file_revision(Path(csv_path).expanduser()) if csv_path else None
+selection = (
+    csv_path, revision, controls["artifacts_path"], artifact_revision(controls["artifacts_path"]),
+    controls["window_threshold"], controls["min_positive_run"], controls["merge_gap_windows"],
+    controls["cooldown_windows"], controls["probability_smoothing"],
+)
+if st.session_state.get("pg_selection") != selection:
+    clear_session_outputs()
+    st.session_state["pg_selection"] = selection
 
 if controls["check_clicked"] or controls["run_clicked"]:
     preflight = build_preflight_report(controls, csv_path, source_label)
@@ -1493,6 +1512,7 @@ else:
 
 render_hero(bundle_summary, preflight)
 render_privacy_bar()
+st.caption("Research demo. A missed alert does not establish safety. Use only trusted local model files.")
 
 if preflight:
     render_preflight_card(preflight)
@@ -1514,9 +1534,10 @@ if controls["run_clicked"]:
         try:
             start = time.perf_counter()
             with st.spinner("Running inference and rendering the sequence…"):
-                result = run_prediction_cached(
+                result = run_prediction(
                     artifacts_path=controls["artifacts_path"],
                     csv_path=csv_path or "",
+                    upload=controls.get("upload"),
                     window_threshold=controls["window_threshold"],
                     min_positive_run=controls["min_positive_run"],
                     merge_gap_windows=controls["merge_gap_windows"],
