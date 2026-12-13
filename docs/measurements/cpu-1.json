@@ -1,0 +1,135 @@
+{
+  "scope": "cpu_window_classifier",
+  "version": "demo-v1",
+  "model": "rf",
+  "onnx_sha256": "b603b0479eacba2f06f5727abe085f871c48af281f4c58c204ba67d714b4ecce",
+  "bundle_sha256": "144cc5270d3c3a4838071dee78645dcc53051944f8ac8fb2139b03845c6e36c1",
+  "features_sha256": "0ddc76598d59ba54e3a1b7e756b5cef9b750faf6ae4b14b3ff8574af34e64a2e",
+  "feature_rows": 61,
+  "feature_columns": 153,
+  "settings": {
+    "runs": 1000,
+    "warmup_per_worker": 20,
+    "workers": 1,
+    "batches": [
+      1,
+      8,
+      32
+    ]
+  },
+  "environment": {
+    "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+    "python": "3.12.14",
+    "cpu": "AMD EPYC 9V74 80-Core Processor",
+    "logical_cpus": 5,
+    "native_threads": 1,
+    "onnx_provider": "CPUExecutionProvider",
+    "packages": {
+      "numpy": "1.26.4",
+      "pandas": "2.2.3",
+      "scikit-learn": "1.6.1",
+      "onnxruntime": "1.20.1"
+    }
+  },
+  "parity": {
+    "passed": true,
+    "threshold": 0.5,
+    "tolerance": 1e-05,
+    "max_abs_error": 8.661985233526792e-07,
+    "threshold_disagreements": 0,
+    "checks": [
+      {
+        "batch_size": 1,
+        "rows": 61,
+        "max_abs_error": 8.661985233526792e-07,
+        "threshold_disagreements": 0
+      },
+      {
+        "batch_size": 8,
+        "rows": 61,
+        "max_abs_error": 8.661985233526792e-07,
+        "threshold_disagreements": 0
+      },
+      {
+        "batch_size": 32,
+        "rows": 61,
+        "max_abs_error": 8.661985233526792e-07,
+        "threshold_disagreements": 0
+      }
+    ]
+  },
+  "results": [
+    {
+      "engine": "sklearn",
+      "batch_size": 1,
+      "requests": 1000,
+      "windows": 1000,
+      "wall_seconds": 12.323034983,
+      "requests_per_second": 81.14884047473129,
+      "windows_per_second": 81.14884047473129,
+      "p50_ms": 11.603553,
+      "p95_ms": 15.706898649999998,
+      "p99_ms": 21.275127709999992
+    },
+    {
+      "engine": "onnxruntime",
+      "batch_size": 1,
+      "requests": 1000,
+      "windows": 1000,
+      "wall_seconds": 0.20194743,
+      "requests_per_second": 4951.783738966125,
+      "windows_per_second": 4951.783738966125,
+      "p50_ms": 0.1613065,
+      "p95_ms": 0.3497128499999998,
+      "p99_ms": 0.6048008999999999
+    },
+    {
+      "engine": "sklearn",
+      "batch_size": 8,
+      "requests": 1000,
+      "windows": 8000,
+      "wall_seconds": 13.461202561,
+      "requests_per_second": 74.28756795453143,
+      "windows_per_second": 594.3005436362514,
+      "p50_ms": 12.3156895,
+      "p95_ms": 19.880157299999997,
+      "p99_ms": 23.91608784999998
+    },
+    {
+      "engine": "onnxruntime",
+      "batch_size": 8,
+      "requests": 1000,
+      "windows": 8000,
+      "wall_seconds": 0.257645507,
+      "requests_per_second": 3881.3019161246234,
+      "windows_per_second": 31050.415328996987,
+      "p50_ms": 0.201669,
+      "p95_ms": 0.45697855,
+      "p99_ms": 0.9372383699999995
+    },
+    {
+      "engine": "sklearn",
+      "batch_size": 32,
+      "requests": 1000,
+      "windows": 32000,
+      "wall_seconds": 13.957850071,
+      "requests_per_second": 71.644271496918,
+      "windows_per_second": 2292.616687901376,
+      "p50_ms": 12.445562,
+      "p95_ms": 19.426197999999992,
+      "p99_ms": 33.46692616999997
+    },
+    {
+      "engine": "onnxruntime",
+      "batch_size": 32,
+      "requests": 1000,
+      "windows": 32000,
+      "wall_seconds": 0.327605601,
+      "requests_per_second": 3052.4508645381798,
+      "windows_per_second": 97678.42766522175,
+      "p50_ms": 0.293842,
+      "p95_ms": 0.4958062999999998,
+      "p99_ms": 0.7375616499999997
+    }
+  ]
+}

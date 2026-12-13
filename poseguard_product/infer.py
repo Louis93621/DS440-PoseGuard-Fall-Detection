@@ -18,7 +18,6 @@ from pathlib import Path
 from io import BytesIO
 from typing import Any, Dict, List, Optional
 
-import joblib
 import numpy as np
 import pandas as pd
 
@@ -71,6 +70,8 @@ def _normalize_label_map(label_map: Dict[Any, Any]) -> Dict[int, str]:
 
 
 def load_baseline_artifacts(artifacts_path: Path) -> BaselineArtifacts:
+    import joblib
+
     artifacts_path = Path(artifacts_path)
 
     if artifacts_path.is_dir():
@@ -191,6 +192,9 @@ def predict_sequence(
         "feature_count": len(artifacts.feature_columns),
     }
 
+    if hasattr(artifacts, "sha256"):
+        summary.update(runtime="onnxruntime", model_version=artifacts.version, model_sha256=artifacts.sha256)
+
     return PredictionResult(
         csv_path=source.name,
         model_name=artifacts.model_name,
@@ -229,10 +233,11 @@ def save_prediction_outputs(
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument(
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--registry", type=Path, help="Local registry with an active ONNX release.")
+    source.add_argument(
         "--artifacts",
         type=Path,
-        required=True,
         help="Path to baseline_bundle.joblib or to a training output directory containing metrics.json.",
     )
     parser.add_argument("--csv_path", type=Path, required=True, help="Path to a single keypoints CSV file.")
@@ -246,7 +251,14 @@ def main() -> None:
     parser.add_argument("--probability_smoothing", type=int, default=3, help="Moving-average smoothing window over probabilities.")
     args = parser.parse_args()
 
-    artifacts = load_baseline_artifacts(args.artifacts)
+    if args.registry is not None:
+        if not __package__:
+            import sys
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from poseguard_edge.registry import load_active
+        artifacts = load_active(args.registry)
+    else:
+        artifacts = load_baseline_artifacts(args.artifacts)
     alert_config = AlertConfig(
         window_threshold=args.window_threshold,
         min_positive_run=args.min_positive_run,

@@ -11,12 +11,14 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Set
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from alert_service import AlertService
 from camera_source import put_latest
 from event_manager import EventManager
+from telemetry import PipelineTelemetry, model_summary
 
 
 class ConnectionManager:
@@ -74,6 +76,7 @@ class BackendState:
         self.inference_output_queue = inference_output_queue
 
         self._lock = threading.Lock()
+        self.stopping = False
         self.started_at = datetime.now(timezone.utc).isoformat()
         self.inference_input_drops = 0
         self.latest_pose: Optional[Dict[str, Any]] = None
@@ -118,16 +121,27 @@ class BackendState:
         with self._lock:
             self.last_error = message
 
+    def reset_freshness(self) -> None:
+        # A future lifespan must receive fresh worker output before it is ready.
+        with self._lock:
+            self.last_pose_received_at_ms = None
+            self.last_inference_received_at_ms = None
+
     def ready(self) -> bool:
+        if self.stopping:
+            return False
         with self._lock:
             last_pose_received_at_ms = self.last_pose_received_at_ms
 
         recent_pose = (
             last_pose_received_at_ms is not None
-            and (int(time.time() * 1000) - last_pose_received_at_ms) <= 5000
+            and 0 <= int(time.time() * 1000) - last_pose_received_at_ms <= 5000
         )
         camera_ok = bool(self.camera_source and self.camera_source.connected and self.camera_source.is_alive())
-        pose_ok = bool(self.pose_worker and self.pose_worker.is_alive())
+        pose_ok = bool(
+            self.pose_worker and self.pose_worker.is_alive()
+            and not getattr(self.pose_worker, "last_error", None)
+        )
         inference_ok = self.inference_worker is None or self.inference_ready()
         alert_ok = True if self.alert_service is None else bool(self.alert_service.is_alive())
         return recent_pose and camera_ok and pose_ok and inference_ok and alert_ok
@@ -135,16 +149,17 @@ class BackendState:
     def inference_ready(self) -> bool:
         with self._lock:
             last_inference_received_at_ms = self.last_inference_received_at_ms
-        if self.inference_worker is None:
+        if self.stopping or self.inference_worker is None:
             return False
         return (
             last_inference_received_at_ms is not None
-            and (int(time.time() * 1000) - last_inference_received_at_ms) <= 10000
+            and 0 <= int(time.time() * 1000) - last_inference_received_at_ms <= 10000
             and self.inference_worker.is_alive()
+            and not getattr(self.inference_worker, "last_error", None)
         )
 
     def event_ready(self) -> bool:
-        return bool(self.event_manager is not None)
+        return not self.stopping and self.event_manager is not None
 
     def _worker_snapshot(self) -> Dict[str, Any]:
         camera_status = self.camera_source.get_status() if self.camera_source else {}
@@ -159,11 +174,33 @@ class BackendState:
             "inference_worker": inference_status,
             "event_manager": event_status,
             "alert_service": alert_status,
+            "queue_capacities": {
+                name: q.maxsize for name, q in (
+                    ("frames", self.input_frame_queue), ("poses", self.output_pose_queue),
+                    ("inference_input", self.inference_input_queue),
+                    ("inference_output", self.inference_output_queue),
+                ) if q is not None and q.maxsize > 0
+            },
             "frame_queue_size": self.input_frame_queue.qsize() if self.input_frame_queue is not None else None,
             "pose_queue_size": self.output_pose_queue.qsize() if self.output_pose_queue is not None else None,
             "inference_input_drops": self.inference_input_drops,
             "inference_input_queue_size": self.inference_input_queue.qsize() if self.inference_input_queue is not None else None,
             "inference_output_queue_size": self.inference_output_queue.qsize() if self.inference_output_queue is not None else None,
+        }
+
+    def review_update(self) -> Dict[str, Any]:
+        """Ship counts and event state with each score, independently of the REST poll."""
+        snapshot = self._worker_snapshot()
+        worker = snapshot["inference_worker"]
+        return {
+            "inference_worker": {
+                key: worker.get(key) for key in (
+                    "predictions_emitted", "last_feature_ms", "last_model_ms", "last_frame_age_ms",
+                    "errors_total", "queue_drops",
+                )
+            },
+            "event_manager": snapshot["event_manager"],
+            **{key: value for key, value in snapshot.items() if key.endswith("_queue_size")},
         }
 
     def live_payload(self) -> Dict[str, Any]:
@@ -236,9 +273,11 @@ async def _pose_queue_bridge(app: FastAPI) -> None:
     ws_manager: ConnectionManager = app.state.ws_manager
 
     last_heartbeat_at = 0.0
-    while True:
+    while not state.stopping:
+        received = False
         try:
             pose_frame = await asyncio.to_thread(pose_output_queue.get, True, 0.5)
+            received = True
             payload = state.update_pose(pose_frame)
             if inference_input_queue is not None:
                 state.inference_input_drops += put_latest(inference_input_queue, pose_frame)
@@ -251,6 +290,8 @@ async def _pose_queue_bridge(app: FastAPI) -> None:
                 }
             )
         except queue.Empty:
+            if state.stopping:
+                break
             now = time.time()
             if now - last_heartbeat_at >= 1.0:
                 last_heartbeat_at = now
@@ -265,6 +306,7 @@ async def _pose_queue_bridge(app: FastAPI) -> None:
         except asyncio.CancelledError:  # pragma: no cover
             raise
         except Exception as exc:  # pragma: no cover
+            app.state.telemetry.record_error("pose_bridge")
             state.set_error(str(exc))
             await ws_manager.broadcast(
                 {
@@ -274,6 +316,9 @@ async def _pose_queue_bridge(app: FastAPI) -> None:
                 }
             )
             await asyncio.sleep(0.2)
+        finally:
+            if received:
+                pose_output_queue.task_done()
 
 
 async def _inference_queue_bridge(app: FastAPI) -> None:
@@ -286,9 +331,11 @@ async def _inference_queue_bridge(app: FastAPI) -> None:
     if inference_output_queue is None:
         return
 
-    while True:
+    while not state.stopping:
+        received = False
         try:
             inference_result = await asyncio.to_thread(inference_output_queue.get, True, 0.5)
+            received = True
             payload = state.update_inference(inference_result)
             # Persist confirmations and queue notifications before waiting on UI clients.
             transitions = event_manager.process_inference(payload) if event_manager else []
@@ -300,6 +347,7 @@ async def _inference_queue_bridge(app: FastAPI) -> None:
             await ws_manager.broadcast(
                 {
                     "type": "inference_result",
+                    "pipeline": state.review_update(),
                     "ts_ms": int(time.time() * 1000),
                     "data": payload,
                 }
@@ -318,6 +366,7 @@ async def _inference_queue_bridge(app: FastAPI) -> None:
         except asyncio.CancelledError:  # pragma: no cover
             raise
         except Exception as exc:  # pragma: no cover
+            app.state.telemetry.record_error("inference_bridge")
             state.set_error(str(exc))
             await ws_manager.broadcast(
                 {
@@ -327,6 +376,9 @@ async def _inference_queue_bridge(app: FastAPI) -> None:
                 }
             )
             await asyncio.sleep(0.2)
+        finally:
+            if received:
+                inference_output_queue.task_done()
 
 
 def create_app(
@@ -339,8 +391,21 @@ def create_app(
     alert_service: Optional[AlertService] = None,
     reviewer_dashboard_dir: Optional[str] = None,
 ) -> FastAPI:
+    # Expose the actual bridge queues even when constructing an app directly.
+    state.output_pose_queue = pose_output_queue
+    if inference_input_queue is not None:
+        state.inference_input_queue = inference_input_queue
+    if inference_output_queue is not None:
+        state.inference_output_queue = inference_output_queue
+    telemetry = PipelineTelemetry(state)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        worker = state.inference_worker
+        previous_observer = getattr(worker, "observe_inference", None)
+        if worker is not None:
+            worker.observe_inference = telemetry.observe_inference
+        state.stopping = False
         app.state.pose_bridge_task = asyncio.create_task(_pose_queue_bridge(app))
         tasks = [app.state.pose_bridge_task]
         if inference_output_queue is not None:
@@ -349,9 +414,16 @@ def create_app(
         try:
             yield
         finally:
-            for task in tasks:
+            state.stopping = True
+            if worker is not None:
+                worker.observe_inference = previous_observer
+            # Cancel only after outstanding to_thread(queue.get) calls can time
+            # out. Cancelling the coroutine alone leaves a consuming thread.
+            _, pending = await asyncio.wait(tasks, timeout=0.75)
+            for task in pending:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            state.reset_freshness()
 
     app = FastAPI(
         lifespan=lifespan,
@@ -359,6 +431,7 @@ def create_app(
         version="0.5.0",
         description="Edge-first real-time backend with reviewer dashboard for privacy-preserving fall detection.",
     )
+    app.state.telemetry = telemetry
     app.state.backend_state = state
     app.state.pose_output_queue = pose_output_queue
     app.state.inference_input_queue = inference_input_queue
@@ -380,6 +453,8 @@ def create_app(
             "status": "ok",
             "docs": "/docs",
             "websocket": "/ws/status",
+            "model": "/api/v1/model",
+            "metrics": "/metrics",
             "reviewer_dashboard": "/reviewer/" if reviewer_path and reviewer_path.exists() else None,
         }
 
@@ -398,6 +473,19 @@ def create_app(
         payload = state.ready_payload()
         status_code = 200 if payload["ready"] else 503
         return JSONResponse(content=payload, status_code=status_code)
+
+    @app.get("/metrics", include_in_schema=False)
+    def metrics() -> Response:
+        return Response(
+            content=generate_latest(telemetry.registry),
+            headers={"Content-Type": CONTENT_TYPE_LATEST, "Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/v1/model")
+    async def get_model() -> Dict[str, Any]:
+        """Return the public inference contract without bundle or source paths."""
+        worker = state.inference_worker
+        return model_summary(worker.get_status() if worker is not None else None)
 
     @app.get("/api/v1/status")
     async def get_status() -> Dict[str, Any]:

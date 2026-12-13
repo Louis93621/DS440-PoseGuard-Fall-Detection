@@ -356,6 +356,8 @@ class EventManager:
                     current.camera_id != inference.get("camera_id", current.camera_id)
                     or current.person_id != inference.get("person_id", current.person_id)
                     or current.metadata["segment_id"] != inference.get("segment_id", 0)
+                    or any(current.metadata.get(key) != inference.get(key)
+                           for key in ("runtime", "model_version", "model_sha256"))
                 )
                 if not changed and (gap < 0 or index <= current.last_window_index):
                     self._stats["stale_windows"] += 1
@@ -478,6 +480,9 @@ class EventManager:
             metadata={
                 "segment_id": inference.get("segment_id", 0),
                 "model_name": inference.get("model_name"),
+                "runtime": inference.get("runtime"),
+                "model_version": inference.get("model_version"),
+                "model_sha256": inference.get("model_sha256"),
                 "source_fps": inference.get("source_fps"),
                 "feature_count": inference.get("feature_count"),
             },

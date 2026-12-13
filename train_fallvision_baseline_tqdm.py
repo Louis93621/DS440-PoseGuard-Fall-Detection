@@ -405,7 +405,10 @@ def main(argv=None) -> None:
     with open(args.output_dir / "metrics.json", "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2)
 
+    with (args.output_dir / "features.csv").open("rb") as stream:
+        features_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
     bundle = {
+        "features_sha256": features_sha256,
         "bundle_type": "poseguard_baseline_bundle",
         "model_name": selected,
         "model": models[selected],

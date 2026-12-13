@@ -5,7 +5,7 @@ import threading
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import pandas as pd
 
@@ -50,6 +50,9 @@ class InferenceResult:
     predicted_label_name: str
     threshold: float
     segment_id: int = 0
+    runtime: str = "sklearn"
+    model_version: str = "unversioned"
+    model_sha256: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -61,6 +64,8 @@ class InferenceWorkerStats:
     windows_built: int = 0
     predictions_emitted: int = 0
     queue_drops: int = 0
+    errors_total: int = 0
+    last_feature_ms: Optional[float] = None
     last_probability: Optional[float] = None
     last_model_ms: Optional[float] = None
     last_frame_age_ms: Optional[int] = None
@@ -87,7 +92,8 @@ class InferenceWorker:
         input_queue: queue.Queue,
         output_queue: queue.Queue,
         *,
-        baseline_bundle_path: str | Path,
+        baseline_bundle_path: str | Path | None = None,
+        registry_path: str | Path | None = None,
         threshold: float = 0.50,
         window: Optional[int] = None,
         stride: Optional[int] = None,
@@ -100,7 +106,24 @@ class InferenceWorker:
         if not 0.0 <= self.threshold <= 1.0:
             raise ValueError("threshold must be between 0 and 1")
         self.poll_timeout = float(poll_timeout)
-        self.artifacts = load_baseline_bundle(baseline_bundle_path)
+        self.observe_inference: Callable[[float, float, float], None] | None = None
+        if (registry_path is None) == (baseline_bundle_path is None):
+            raise ValueError("Choose exactly one registry or baseline bundle")
+        if registry_path is not None:
+            from poseguard_edge.registry import load_active
+
+            self.artifacts = load_active(Path(registry_path))
+            self.runtime = "onnxruntime"
+            self.model_version = self.artifacts.version
+            self.model_sha256 = self.artifacts.sha256
+            for key, value in (("window", window), ("stride", stride), ("conf_threshold", conf_threshold)):
+                if value is not None and value != self.artifacts.config[key]:
+                    raise ValueError(f"Cannot override release setting {key}")
+        else:
+            self.artifacts = load_baseline_bundle(baseline_bundle_path)
+            self.runtime = "sklearn"
+            self.model_version = "unversioned"
+            self.model_sha256 = ""
 
         bundle_cfg = self.artifacts.config
         self.feature_service = SlidingWindowFeatureService(
@@ -148,7 +171,11 @@ class InferenceWorker:
             return {
                 "alive": self.is_alive(),
                 "model_name": self.artifacts.model_name,
-                "bundle_path": self.artifacts.bundle_path,
+                "runtime": self.runtime,
+                "model_version": self.model_version,
+                "model_sha256": self.model_sha256,
+                "feature_count": len(self.artifacts.feature_columns),
+                "bundle_path": getattr(self.artifacts, "bundle_path", None),
                 "threshold": self.threshold,
                 "last_error": self._last_error,
                 "feature_service": self.feature_service.get_status(),
@@ -184,6 +211,9 @@ class InferenceWorker:
             predicted_label_name=predicted_label_name,
             threshold=self.threshold,
             segment_id=window_packet.segment_id,
+            runtime=self.runtime,
+            model_version=self.model_version,
+            model_sha256=self.model_sha256,
         )
 
     def _run(self) -> None:
@@ -195,6 +225,7 @@ class InferenceWorker:
 
             try:
                 self._stats.pose_frames_consumed += 1
+                feature_start = time.perf_counter()
                 window_packet = self.feature_service.push(pose_frame)
                 if window_packet is None:
                     continue
@@ -204,7 +235,10 @@ class InferenceWorker:
                 aligned = align_feature_columns(feature_df, self.artifacts.feature_columns)
                 started = time.perf_counter()
                 fall_probability = self._predict_probability(aligned)
-                self._stats.last_model_ms = round((time.perf_counter() - started) * 1000, 3)
+                model_seconds = time.perf_counter() - started
+                feature_seconds = started - feature_start
+                self._stats.last_feature_ms = round(feature_seconds * 1000, 3)
+                self._stats.last_model_ms = round(model_seconds * 1000, 3)
                 self._stats.last_frame_age_ms = max(0, int(time.time() * 1000) - window_packet.ts_ms)
                 result = self._build_result(window_packet, fall_probability)
 
@@ -213,5 +247,11 @@ class InferenceWorker:
                 self._stats.last_probability = float(result.fall_probability)
                 self._stats.last_predicted_label = int(result.predicted_label)
                 self._set_error(None)
+                observer = self.observe_inference
+                if observer is not None:
+                    observer(model_seconds, self._stats.last_frame_age_ms / 1000, feature_seconds)
             except Exception as exc:
+                self._stats.errors_total += 1
                 self._set_error(str(exc))
+            finally:
+                self.input_queue.task_done()

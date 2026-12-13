@@ -4,6 +4,7 @@ import math
 import queue
 import threading
 import time
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Tuple
@@ -14,7 +15,7 @@ import numpy as np
 
 @dataclass
 class FramePacket:
-    """A single frame emitted by the simulated live camera source."""
+    """One BGR frame from a local device or file replay."""
 
     ts_ms: int
     camera_id: str
@@ -57,23 +58,17 @@ def put_latest(q: queue.Queue, item: object) -> int:
                 continue
 
 
-class MP4CameraSource:
-    """Read an MP4 file and emit frames at a fixed target FPS.
-
-    This class simulates a live camera source while keeping the rest of the
-    backend pipeline identical to a future real-camera implementation.
-    """
+class _CameraSource(ABC):
+    """Shared worker lifecycle and status for both capture modes."""
 
     def __init__(
         self,
         video_path: str,
         output_queue: queue.Queue,
         *,
-        target_fps: float = 12.0,
-        camera_id: str = "living_room_cam_1",
-        loop: bool = True,
+        target_fps: float,
+        camera_id: str,
         preserve_frames: bool = False,
-        queue_size_hint: Optional[int] = None,
         resize_to: Optional[Tuple[int, int]] = None,
     ) -> None:
         self.video_path = str(video_path)
@@ -82,10 +77,8 @@ class MP4CameraSource:
         if not math.isfinite(self.target_fps) or self.target_fps <= 0:
             raise ValueError("target_fps must be finite and positive")
         self.camera_id = camera_id
-        self.loop = loop
         self.preserve_frames = preserve_frames
         self.resize_to = resize_to
-        self.queue_size_hint = queue_size_hint
 
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -107,13 +100,17 @@ class MP4CameraSource:
             "last_pass_emitted": None,
         }
 
+    @abstractmethod
+    def _run(self) -> None:
+        """Produce frame packets until shutdown or end of stream."""
+
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
             return
         self._stop_event.clear()
         self._thread = threading.Thread(
             target=self._run,
-            name=f"MP4CameraSource[{self.camera_id}]",
+            name=f"{type(self).__name__}[{self.camera_id}]",
             daemon=True,
         )
         self._thread.start()
@@ -157,6 +154,29 @@ class MP4CameraSource:
     def _set_connected(self, value: bool) -> None:
         with self._lock:
             self._connected = value
+
+
+class MP4CameraSource(_CameraSource):
+    """Read an MP4 file and emit frames at a fixed target FPS."""
+
+    def __init__(
+        self,
+        video_path: str,
+        output_queue: queue.Queue,
+        *,
+        target_fps: float = 12.0,
+        camera_id: str = "living_room_cam_1",
+        loop: bool = True,
+        preserve_frames: bool = False,
+        queue_size_hint: Optional[int] = None,
+        resize_to: Optional[Tuple[int, int]] = None,
+    ) -> None:
+        super().__init__(
+            video_path, output_queue, target_fps=target_fps, camera_id=camera_id,
+            preserve_frames=preserve_frames, resize_to=resize_to,
+        )
+        self.loop = loop
+        self.queue_size_hint = queue_size_hint
 
     def _open_capture(self) -> cv2.VideoCapture:
         cap = cv2.VideoCapture(self.video_path)
@@ -268,6 +288,153 @@ class MP4CameraSource:
         finally:
             cap.release()
             self._set_connected(False)
+
+
+class DeviceCameraSource(_CameraSource):
+    """Sample a local camera and start a fresh segment after a disconnect."""
+
+    _MIN_RETRY = 0.25
+    _MAX_RETRY = 4.0
+
+    def __init__(
+        self,
+        device_index: int,
+        output_queue: queue.Queue,
+        *,
+        target_fps: float,
+        camera_id: str = "local_camera",
+    ) -> None:
+        if type(device_index) is not int or not 0 <= device_index <= 2**31 - 1:
+            raise ValueError("device_index must be a nonnegative OpenCV device index")
+        if not isinstance(output_queue, queue.Queue) or output_queue.maxsize <= 0:
+            raise ValueError("output_queue must be a bounded queue.Queue")
+        if not isinstance(camera_id, str) or not camera_id.strip():
+            raise ValueError("camera_id must be a nonempty string")
+        if (
+            isinstance(target_fps, bool)
+            or not isinstance(target_fps, (int, float))
+            or target_fps < 1 / threading.TIMEOUT_MAX
+        ):
+            raise ValueError(
+                "target_fps must be finite and positive with a supported frame interval"
+            )
+        super().__init__(
+            f"device://{device_index}",
+            output_queue,
+            target_fps=target_fps,
+            camera_id=camera_id,
+        )
+        self.device_index = device_index
+        self._stats.update(device_index=device_index, failures=0, retry_delay_s=0.0)
+
+    def _run(self) -> None:
+        self._stats["started_at_ms"] = int(time.time() * 1000)
+        delay = self._MIN_RETRY
+        while not self._stop_event.is_set():
+            before = self._stats["frames_emitted"]
+            try:
+                self._stream()
+            except (cv2.error, OSError, RuntimeError) as exc:
+                if self._stop_event.is_set():
+                    return
+                # Reset backoff only after the device produced a usable frame.
+                if self._stats["frames_emitted"] > before:
+                    delay = self._MIN_RETRY
+                with self._lock:
+                    self._last_error = str(exc)
+                    self._stats["failures"] += 1
+                    self._stats["retry_delay_s"] = delay
+                self._stop_event.wait(delay)
+                with self._lock:
+                    self._stats["retry_delay_s"] = 0.0
+                delay = min(2 * delay, self._MAX_RETRY)
+
+    def _stream(self) -> None:
+        cap = cv2.VideoCapture(self.device_index)
+        try:
+            if not cap.isOpened():
+                raise RuntimeError(f"Cannot open camera {self.device_index}")
+            native = cap.get(cv2.CAP_PROP_FPS) or 0.0
+            if not math.isfinite(native) or native < 1 / threading.TIMEOUT_MAX:
+                native = self.target_fps
+            effective = min(native, self.target_fps)
+            with self._lock:
+                self._stats.update(
+                    video_opened=True,
+                    native_fps=native,
+                    effective_fps=effective,
+                    frame_step=native / effective,
+                )
+
+            # Drain at the device cadence even when emitting fewer frames.
+            # Pace fast or buffered reads and never catch up after a long stall.
+            raw_index = 0
+            next_read = next_emit = time.monotonic()
+            while not self._stop_event.is_set():
+                remaining = next_read - time.monotonic()
+                if remaining > 0 and self._stop_event.wait(remaining):
+                    return
+                ok, frame = cap.read()
+                if self._stop_event.is_set():
+                    return
+                if (
+                    not ok
+                    or not isinstance(frame, np.ndarray)
+                    or not frame.size
+                    or frame.ndim != 3
+                    or frame.shape[2] != 3
+                    or frame.dtype != np.uint8
+                ):
+                    raise RuntimeError(
+                        f"Cannot read BGR frame from camera {self.device_index}"
+                    )
+
+                now = time.monotonic()
+                raw_index += 1
+                if raw_index == 1:
+                    next_read = next_emit = now
+                elif now >= next_read + 1 / native:
+                    next_read = now
+                next_read += 1 / native
+                with self._lock:
+                    self._stats["frames_read"] += 1
+                    if now + 1e-9 < next_emit:
+                        self._stats["frames_skipped"] += 1
+                        continue
+                    if raw_index == 1:
+                        if self._stats["frames_emitted"]:
+                            self._stats["replay_id"] += 1
+                        self._connected = True
+                        self._last_error = None
+                    frame_id = self._stats["frames_emitted"]
+                    replay_id = self._stats["replay_id"]
+
+                next_emit += 1 / effective
+                if now >= next_emit:
+                    next_emit = now + 1 / effective
+                height, width = frame.shape[:2]
+                packet = FramePacket(
+                    ts_ms=int(time.time() * 1000),
+                    camera_id=self.camera_id,
+                    frame_id=frame_id,
+                    raw_frame_index=raw_index,
+                    frame_bgr=frame,
+                    width=width,
+                    height=height,
+                    source_fps=effective,
+                    video_path=self.video_path,
+                    replay_id=replay_id,
+                )
+                dropped = put_latest(self.output_queue, packet)
+                with self._lock:
+                    self._stats["queue_drops"] += dropped
+                    self._stats["frames_emitted"] += 1
+                    self._stats["last_emit_ts_ms"] = packet.ts_ms
+        finally:
+            with self._lock:
+                self._connected = False
+                self._stats["video_opened"] = False
+            cap.release()
 
 
 if __name__ == "__main__":
