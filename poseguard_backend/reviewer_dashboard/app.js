@@ -5,7 +5,8 @@ const missing = '—';
 const publicLabel = value => typeof value === 'string' && /^[\w. +:-]{1,96}$/.test(value) ? value : missing;
 const state = {
   snapshot: {}, model: {}, history: [], events: [], pending: new Set(),
-  centered: true, cursor: null, detail: null,
+  centered: true, cursor: null, keyboard: false, detail: null,
+  chartActive: false, statusRequest: 0,
   skew: 0, lastContact: null, lastSocket: null, connected: false, requestId: 0,
 };
 const now = () => Date.now() + state.skew;
@@ -66,6 +67,16 @@ function canvasContext(id) {
   return {ctx, width, height};
 }
 
+const traces = [];
+let traceEnabled = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+byId('trailButton').setAttribute('aria-pressed', String(traceEnabled));
+byId('trailButton').addEventListener('click', () => {
+  traces.length = 0;
+  traceEnabled = !traceEnabled;
+  byId('trailButton').setAttribute('aria-pressed', String(traceEnabled));
+  renderPose();
+});
+
 function drawPose(pose, stale) {
   const {ctx, width, height} = canvasContext('skeletonCanvas');
   const points = new Map();
@@ -88,67 +99,132 @@ function drawPose(pose, stale) {
   }
   byId('canvasEmpty').hidden = points.size > 0;
   if (!points.size) {
+    traces.length = 0;
     text('canvasEmpty', stale ? 'Pose stream stale' : !pose ? 'Waiting for pose frames…' :
       pose.detected ? 'No reliable keypoints' : 'No person detected');
     return;
   }
+  // Retain only screen-space samples for the current view. Replays, dropped
+  // frames and a change of projection must never connect unrelated motion.
+  const previous = traces.at(-1);
+  if (previous && (
+    previous.camera !== pose.camera_id || previous.person !== pose.person_id ||
+    previous.pass !== pose.replay_id || previous.width !== width || previous.height !== height ||
+    previous.frame > pose.frame_id || previous.frame + 1 < pose.frame_id
+  )) traces.length = 0;
+  if (traceEnabled && traces.at(-1)?.frame !== pose.frame_id) {
+    traces.push({points, width, height, camera: pose.camera_id, person: pose.person_id,
+      frame: pose.frame_id, pass: pose.replay_id, time: performance.now()});
+    if (traces.length > 18) traces.shift();
+  }
+  while (traces.length && performance.now() - traces[0].time > 580) traces.shift();
   ctx.save();
-  ctx.shadowColor = '#23f8c466';
-  ctx.shadowBlur = 10;
-  ctx.strokeStyle = '#66e8c8';
-  ctx.lineWidth = 3;
   ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const name of ['left_wrist', 'right_wrist', 'left_ankle', 'right_ankle', 'nose']) {
+    for (let i = 1; i < traces.length; i++) {
+      const start = traces[i - 1].points.get(name), end = traces[i].points.get(name);
+      if (!start || !end || Math.hypot(start[0] - end[0], start[1] - end[1]) > height / 4) continue;
+      ctx.beginPath();
+      ctx.moveTo(...start);
+      ctx.lineTo(...end);
+      ctx.lineWidth = .6 + 2.4 * i / traces.length;
+      ctx.strokeStyle = name.endsWith('ankle') ? '#aa79ff' : '#7adaff';
+      ctx.globalAlpha = .7 * i / traces.length;
+      ctx.stroke();
+    }
+  }
+  ctx.globalAlpha = 1;
+  const spectrum = ctx.createLinearGradient(0, 28, 0, height - 30);
+  spectrum.addColorStop(0, '#90efff');
+  spectrum.addColorStop(.48, '#6dbaff');
+  spectrum.addColorStop(1, '#bf8bff');
   ctx.beginPath();
   for (const [a, b] of EDGES) {
     if (!points.has(a) || !points.has(b)) continue;
     ctx.moveTo(...points.get(a));
     ctx.lineTo(...points.get(b));
   }
+  // Use a single blur pass for the full skeleton, independent of joint count.
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = spectrum;
+  ctx.shadowColor = '#618dff';
+  ctx.shadowBlur = 5;
+  ctx.globalAlpha = .33;
   ctx.stroke();
-  ctx.restore();
-  ctx.fillStyle = '#edfff9';
-  ctx.strokeStyle = '#168f80';
-  ctx.lineWidth = 1.5;
-  for (const point of points.values()) {
+  ctx.shadowBlur = 0;
+  ctx.globalAlpha = 1;
+  ctx.lineWidth = 3.2;
+  ctx.stroke();
+  for (const [name, [x, y]] of points) {
+    const small = name.includes('eye') || name.includes('ear');
+    const radius = small ? 2.2 : 4;
+    ctx.fillStyle = spectrum;
+    ctx.globalAlpha = .19;
     ctx.beginPath();
-    ctx.arc(...point, 3.8, 0, 2 * Math.PI);
+    ctx.arc(x, y, radius * 2.35, 0, 2 * Math.PI);
     ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.beginPath();
+    ctx.arc(x, y, radius + 1.4, 0, 2 * Math.PI);
+    ctx.fillStyle = '#0f1b4e';
+    ctx.fill();
+    ctx.strokeStyle = spectrum;
+    ctx.lineWidth = 1.4;
     ctx.stroke();
+    ctx.fillStyle = '#f6fcff';
+    ctx.beginPath();
+    ctx.arc(x, y, radius - .6, 0, 2 * Math.PI);
+    ctx.fill();
   }
+  ctx.restore();
 }
 
 // Each window is an observation, including consecutive windows with the same score.
 function recordWindow(result) {
   if (!probability(result?.fall_probability)) return;
   const last = state.history.at(-1);
-  if (last && result.ts_ms < last.ts_ms) return;
-  if (last && (last.segment_id !== result.segment_id || last.camera_id !== result.camera_id)) {
+  const {ts_ms, camera_id, replay_id, segment_id, window_index, fall_probability} = result;
+  if (last && (last.segment_id !== segment_id || last.camera_id !== camera_id || last.replay_id !== replay_id)) {
     state.history = [];
     state.cursor = null;
-  } else if (last && result.window_index === last.window_index && result.ts_ms === last.ts_ms) {
+  } else if (last && (ts_ms < last.ts_ms || (window_index === last.window_index && ts_ms === last.ts_ms))) {
     return;
   }
-  const {ts_ms, camera_id, segment_id, window_index, fall_probability} = result;
-  state.history.push({ts_ms, camera_id, segment_id, window_index, fall_probability});
+  state.history.push({ts_ms, camera_id, replay_id, segment_id, window_index, fall_probability});
   if (state.history.length > 80) state.history.shift();
+}
+
+function visibleWindows() {
+  return state.chartActive ? state.history.slice(-Number(byId('historyLimit').value)) : [];
 }
 
 function drawChart(threshold) {
   const {ctx, width, height} = canvasContext('probabilityCanvas');
-  const values = state.history;
+  const values = visibleWindows();
   byId('chartEmpty').hidden = values.length > 0;
   text('historyLabel', values.length ? values.length + (values.length === 1 ? ' window' : ' windows') : 'Recent windows');
   text('thresholdLabel', 'Threshold ' + percent(threshold));
   const tip = byId('chartTip');
-  tip.hidden = true;
+  // Selection belongs to a particular observation, even as the live series moves.
+  const index = values.indexOf(state.cursor);
+  tip.hidden = index < 0;
+  if (index < 0) {
+    state.cursor = null;
+    state.keyboard = false;
+    text('chartSelection', '');
+  }
   if (!values.length) return;
   const style = getComputedStyle(document.documentElement);
   const color = key => style.getPropertyValue(key).trim();
   const line = color('--line');
+  const spectrum = ctx.createLinearGradient(40, 0, width, 0);
+  spectrum.addColorStop(0, color('--accent'));
+  spectrum.addColorStop(1, line);
   const left = 43, right = width - 8;
   const x = i => values.length === 1 ? right : left + (right - left) * i / (values.length - 1);
   const y = v => 10 + (height - 20) * (1 - v);
-  ctx.font = '11px system-ui, sans-serif';
+  ctx.font = '11px "Plex Mono", monospace';
   ctx.fillStyle = color('--muted');
   ctx.textBaseline = 'middle';
   ctx.strokeStyle = color('--stroke');
@@ -161,13 +237,13 @@ function drawChart(threshold) {
     ctx.stroke();
   }
   const gradient = ctx.createLinearGradient(0, 0, 0, height);
-  gradient.addColorStop(0, '#00aa892e');
-  gradient.addColorStop(1, '#00aa8905');
+  gradient.addColorStop(0, '#8664ff42');
+  gradient.addColorStop(1, '#6386ff03');
   ctx.beginPath();
   values.forEach((v, i) => ctx.lineTo(x(i), y(v.fall_probability)));
   ctx.lineWidth = 2.4;
   ctx.lineJoin = 'round';
-  ctx.strokeStyle = line;
+  ctx.strokeStyle = spectrum;
   ctx.stroke();
   ctx.lineTo(right, y(0));
   ctx.lineTo(x(0), y(0));
@@ -184,7 +260,6 @@ function drawChart(threshold) {
     ctx.stroke();
     ctx.setLineDash([]);
   }
-  const index = state.cursor == null ? -1 : Math.round(state.cursor * (values.length - 1));
   if (index >= 0) {
     const selected = values[index];
     ctx.strokeStyle = color('--muted');
@@ -193,8 +268,9 @@ function drawChart(threshold) {
     ctx.moveTo(x(index), 10);
     ctx.lineTo(x(index), height - 10);
     ctx.stroke();
-    tip.textContent = 'Window ' + count(selected.window_index) + ' · ' + percent(selected.fall_probability);
-    tip.hidden = false;
+    const label = 'Window ' + count(selected.window_index) + ' · ' + percent(selected.fall_probability);
+    text('chartTip', label);
+    text('chartSelection', state.keyboard ? label : '');
     tip.style.left = Math.max(0, Math.min(width - tip.offsetWidth, x(index) - tip.offsetWidth / 2)) + 'px';
     tip.style.top = (selected.fall_probability > .5 ? height - 38 : 5) + 'px';
   }
@@ -211,21 +287,33 @@ function drawChart(threshold) {
   }
 }
 
-function setCursor(position) {
-  state.cursor = position == null ? null : Math.min(1, Math.max(0, position));
+function setCursor(observation = null, keyboard = false) {
+  state.cursor = observation;
+  state.keyboard = keyboard;
   drawChart(state.snapshot.latest_inference?.threshold ?? state.model.threshold);
 }
 
 const chart = byId('probabilityCanvas');
-chart.addEventListener('pointermove', event => setCursor((event.offsetX - 43) / Math.max(1, chart.clientWidth - 51)));
-chart.addEventListener('pointerleave', () => setCursor(null));
-chart.addEventListener('blur', () => setCursor(null));
+byId('historyLimit').addEventListener('change', () => setCursor());
+chart.addEventListener('pointermove', event => {
+  if (state.keyboard) return;
+  const values = visibleWindows();
+  const fraction = Math.max(0, Math.min(1, (event.offsetX - 43) / Math.max(1, chart.clientWidth - 51)));
+  setCursor(values[Math.round(fraction * (values.length - 1))]);
+});
+chart.addEventListener('pointerleave', () => { if (!state.keyboard) setCursor(); });
+chart.addEventListener('blur', () => setCursor());
 chart.addEventListener('keydown', event => {
-  if (event.key === 'Escape') return setCursor(null);
-  if (!['ArrowRight', 'ArrowLeft'].includes(event.key)) return;
+  if (event.key === 'Escape') return setCursor();
+  if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
+  const values = visibleWindows();
+  if (!values.length) return;
   event.preventDefault();
-  const step = 1 / Math.max(1, state.history.length - 1);
-  setCursor((state.cursor ?? 1) + (event.key === 'ArrowRight' ? step : -step));
+  const last = values.length - 1;
+  const index = state.cursor ? values.indexOf(state.cursor) : last;
+  const target = event.key === 'Home' ? 0 : event.key === 'End' ? last :
+    index + (event.key === 'ArrowRight' ? 1 : -1);
+  setCursor(values[Math.max(0, Math.min(last, target))], true);
 });
 
 function depth(id, size, capacity) {
@@ -264,9 +352,9 @@ function renderHealth(s, expired, poseOnly) {
   depth('inferenceOutQueueValue', s.inference_output_queue_size, caps.inference_output);
   text('predictionCount', count(w.predictions_emitted));
   text('errorCount', count(w.errors_total), w.errors_total > 0 ? 'bad' : '');
-  latency('modelLatency', w.last_model_ms);
-  latency('featureLatency', w.last_feature_ms);
-  latency('frameAge', w.last_frame_age_ms);
+  latency('modelLatency', state.chartActive ? w.last_model_ms : null);
+  latency('featureLatency', state.chartActive ? w.last_feature_ms : null);
+  latency('frameAge', state.chartActive ? w.last_frame_age_ms : null);
   // Worker exception strings and source locations can contain private file paths.
   const failed = [s, s.camera, s.pose_worker, w, s.alert_service].some(worker => worker?.last_error);
   text('lastErrorValue', failed ? 'A worker reported an error. Check the backend logs.' : '', 'bad');
@@ -301,12 +389,18 @@ function render() {
   const expired = state.lastContact != null && Date.now() - state.lastContact > 6500;
   const poseAge = age(s.last_pose_received_at_ms ?? pose?.ts_ms);
   const predictionAge = age(s.last_inference_received_at_ms ?? result?.ts_ms);
-  const stalePose = expired || poseAge > 5000, staleResult = expired || predictionAge > 10000;
+  const stalePose = expired || poseAge > 5000;
+  const staleResult = stalePose || predictionAge > 10000;
+  const newSegment = result && (
+    (valid(pose?.replay_id) && valid(result.replay_id) && pose.replay_id !== result.replay_id) ||
+    (pose?.camera_id && result.camera_id && pose.camera_id !== result.camera_id) ||
+    (valid(worker.feature_service?.segment_id) && worker.feature_service.segment_id > result.segment_id)
+  );
   const streaming = state.connected && state.lastSocket && Date.now() - state.lastSocket < 6500;
   if (expired) text('connectionBadge', 'Disconnected', 'bad');
   else if (streaming) text('connectionBadge', 'Connected', 'good');
   else text('connectionBadge', state.lastContact ? 'Polling' : 'Connecting');
-  if (expired || stalePose || staleResult) text('pipelineReadyPill', 'Stale data', 'warn');
+  if (staleResult) text('pipelineReadyPill', 'Stale data', 'warn');
   else if (s.ready) text('pipelineReadyPill', 'Pipeline ready', 'good');
   else text('pipelineReadyPill', s.ready === false ? 'Not ready' : 'Checking pipeline', 'warn');
 
@@ -314,27 +408,51 @@ function render() {
   renderPose();
   const cooldown = manager.cooldown_until_ms - now();
   const label = {NORMAL: cooldown > 0 ? 'Cooldown' : 'Monitoring', SUSPECTED: 'Suspected', VERIFYING: 'Verifying', CONFIRMED: 'Confirmed'}[manager.state];
-  const waiting = poseOnly || !result || staleResult;
-  text('chartEmpty', poseOnly ? 'Pose-only mode' : 'Waiting for predictions…');
+  const waiting = poseOnly || !probability(result?.fall_probability) || staleResult || newSegment;
+  state.chartActive = !waiting;
+  if (waiting) state.history = [];
+  else recordWindow(result);
+  text('chartEmpty', poseOnly ? 'Pose-only mode' : staleResult ? 'No recent predictions' :
+    newSegment ? 'Collecting a new window…' : 'Waiting for predictions…');
   text('eventStateBadge', poseOnly ? 'Pose only' : staleResult ? 'Stale' : waiting ? 'Waiting' : label ?? 'Unavailable',
     waiting ? '' : manager.state === 'NORMAL' && !(cooldown > 0) ? 'good' : manager.state === 'CONFIRMED' ? 'bad' : 'warn');
   text('probabilityValue', waiting ? missing : percent(result.fall_probability));
   text('predictionLabel', poseOnly ? 'Inference disabled' : staleResult ? 'Last prediction stale' :
-    !result ? 'Awaiting inference' : result.predicted_label === 1 ? 'Above threshold' :
+    waiting ? 'Awaiting inference' : result.predicted_label === 1 ? 'At or above threshold' :
     result.predicted_label === 0 ? 'Below threshold' : publicLabel(result.predicted_label_name));
-  text('windowLabel', 'Window ' + count(result?.window_index));
-  text('eventPeakValue', percent(manager.current_event?.peak_probability ?? s.latest_event?.peak_probability));
-  text('currentEventValue', shortId(manager.current_event_id));
-  byId('currentEventValue').title = manager.current_event_id || '';
-  text('cooldownValue', s.event_ready ? cooldown > 0 ? Math.ceil(cooldown / 1000) + ' s' : 'Inactive' : missing);
+  text('windowLabel', staleResult && predictionAge != null ? 'Last score ' + since(predictionAge) + ' ago' :
+    waiting ? '' : 'Window ' + count(result.window_index));
+  text('scoreAge', !waiting && predictionAge != null ? since(predictionAge) + ' ago' : '');
+  text('eventPeakValue', waiting ? missing : percent(manager.current_event?.peak_probability));
+  text('currentEventValue', waiting ? missing : shortId(manager.current_event_id));
+  byId('currentEventValue').title = waiting ? '' : manager.current_event_id || '';
+  text('cooldownValue', !waiting && s.event_ready ? cooldown > 0 ? Math.ceil(cooldown / 1000) + ' s' : 'Inactive' : missing);
   drawChart(result?.threshold ?? worker.threshold ?? state.model.threshold);
-  renderHealth(s, expired, poseOnly);
+  renderHealth(s, staleResult, poseOnly);
+}
+
+// Rows are refreshed asynchronously. Restore focus by ID, never by row number.
+function restoreReviewFocus(id, action = false) {
+  const body = byId('eventsTableBody');
+  const row = [...body.rows].find(item => item.dataset.eventId === id);
+  const target = row?.querySelector(action ? '.primary:enabled' : '.event-link') ??
+    body.querySelector('.primary:enabled:not([aria-disabled="true"])') ??
+    row?.querySelector('.event-link') ?? byId('refreshEventsBtn');
+  target.focus({preventScroll: true});
+  target.scrollIntoView({block: 'nearest'});
 }
 
 function renderEvents() {
+  const body = byId('eventsTableBody');
+  const focused = body.contains(document.activeElement) ? document.activeElement : null;
+  const focusId = focused?.closest('tr')?.dataset.eventId;
   const pending = state.events.filter(e => e.ack_status === 'PENDING');
   const rows = byId('pendingOnly').checked ? pending : state.events;
   text('pendingCount', pending.length, pending.length ? 'warn' : '');
+  const summary = pending.length + ' pending among ' + state.events.length + ' recent events';
+  const queueLink = byId('reviewQueue');
+  queueLink.title = summary;
+  queueLink.setAttribute('aria-label', 'Review queue, ' + summary);
   if (byId('eventDetail').open) renderDetail();
   text('eventCount', pending.length + ' pending · ' + state.events.length + ' recent');
   byId('eventsEmpty').hidden = rows.length > 0;
@@ -348,6 +466,7 @@ function renderEvents() {
       return td;
     };
     const id = event.event_id;
+    tr.dataset.eventId = id;
     const link = document.createElement('button');
     link.className = 'event-link mono';
     link.type = 'button';
@@ -368,14 +487,16 @@ function renderEvents() {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'primary';
-    button.disabled = !waiting || state.pending.has(id) || typeof id !== 'string' || !id || id === '.' || id === '..';
+    button.disabled = !waiting || typeof id !== 'string' || !id || id === '.' || id === '..';
+    if (state.pending.has(id)) button.setAttribute('aria-disabled', 'true');
     button.textContent = state.pending.has(id) ? 'Saving…' : waiting ? 'Acknowledge' : reviewed ? 'Acknowledged' : 'Dismissed';
     button.setAttribute('aria-label', button.textContent + ' ' + shortId(id));
     button.addEventListener('click', () => review(id, 'ack'));
     cell('').append(button);
     fragment.append(tr);
   }
-  byId('eventsTableBody').replaceChildren(fragment);
+  body.replaceChildren(fragment);
+  if (focusId) restoreReviewFocus(focusId, focused.classList.contains('primary'));
 }
 
 async function request(path, method = 'GET') {
@@ -407,7 +528,7 @@ async function review(id, action) {
 
 async function refreshEvents() {
   const id = ++state.requestId;
-  byId('refreshEventsBtn').disabled = true;
+  byId('refreshEventsBtn').setAttribute('aria-busy', 'true');
   try {
     const {items} = await request('/api/v1/events?limit=50');
     if (id !== state.requestId || !Array.isArray(items)) return;
@@ -426,7 +547,7 @@ async function refreshEvents() {
       text('eventsEmpty', '');
     }
   } finally {
-    if (id === state.requestId) byId('refreshEventsBtn').disabled = false;
+    if (id === state.requestId) byId('refreshEventsBtn').removeAttribute('aria-busy');
   }
 }
 
@@ -455,13 +576,14 @@ function applySnapshot(snapshot) {
   }
   state.lastContact = Date.now();
   state.snapshot = snapshot;
-  recordWindow(snapshot.latest_inference);
   render();
 }
 
 async function pollStatus() {
+  const requestId = ++state.statusRequest;
   try {
-    applySnapshot(await request('/api/v1/status'));
+    const data = await request('/api/v1/status');
+    if (requestId === state.statusRequest) applySnapshot(data);
   } catch {
     if (!state.lastContact) text('connectionBadge', 'Unavailable', 'bad');
   }
@@ -475,21 +597,26 @@ function handleSocketMessage(payload) {
   switch (payload.type) {
     case 'heartbeat':
     case 'hello':
+      state.statusRequest++;
       applySnapshot(data);
       return;
-    case 'pose_frame':
+    case 'pose_frame': {
+      if (payload.ts_ms < s.last_pose_received_at_ms) return;
+      const changed = s.latest_pose?.replay_id !== data.replay_id || s.latest_pose?.camera_id !== data.camera_id;
       s.latest_pose = data;
       s.last_pose_received_at_ms = payload.ts_ms;
-      if (posePaint === null) posePaint = requestAnimationFrame(renderPose);
+      if (changed) render();
+      else if (posePaint === null) posePaint = requestAnimationFrame(renderPose);
       return;
+    }
     case 'inference_result':
+      if (payload.ts_ms < s.last_inference_received_at_ms) return;
       if (payload.pipeline) {
         const worker = {...s.inference_worker, ...payload.pipeline.inference_worker};
         Object.assign(s, payload.pipeline, {inference_worker: worker});
       }
       s.latest_inference = data;
       s.last_inference_received_at_ms = payload.ts_ms;
-      recordWindow(data);
       break;
     case 'fall_event':
       s.latest_event = data.event;
@@ -522,9 +649,15 @@ function connect() {
 const detail = byId('eventDetail');
 const closeDetail = () => detail.close();
 byId('closeDetail').addEventListener('click', closeDetail);
-detail.addEventListener('close', () => { state.detail = null; });
+detail.addEventListener('close', () => {
+  if (detail.open) return;
+  const id = state.detail?.event_id;
+  state.detail = null;
+  if (id) restoreReviewFocus(id);
+});
 byId('confirmEvent').addEventListener('click', () => review(state.detail.event_id, 'ack'));
 byId('dismissEvent').addEventListener('click', () => {
+  if (state.pending.has(state.detail.event_id)) return;
   if (state.confirmDismiss) return review(state.detail.event_id, 'dismiss');
   state.confirmDismiss = true;
   text('dismissEvent', 'Confirm dismissal', 'bad');
@@ -568,12 +701,17 @@ function renderDetail() {
     facts.append(dt, dd);
   }
   byId('detailFacts').replaceChildren(facts);
-  detail.querySelector('.dialog-actions').hidden = !pending;
+  const actions = detail.querySelector('.dialog-actions');
+  if (!pending && actions.contains(document.activeElement)) byId('closeDetail').focus();
+  actions.hidden = !pending;
   detail.querySelector('.caution').hidden = !pending;
-  for (const id of ['dismissEvent', 'confirmEvent']) byId(id).disabled = state.pending.has(event.event_id);
+  for (const id of ['dismissEvent', 'confirmEvent']) {
+    byId(id).setAttribute('aria-disabled', String(state.pending.has(event.event_id)));
+  }
 }
 
 byId('focusButton').addEventListener('click', () => {
+  traces.length = 0;
   state.centered = !state.centered;
   byId('focusButton').setAttribute('aria-pressed', String(state.centered));
   text('viewMode', state.centered ? 'Centered' : 'Full frame');
@@ -586,7 +724,7 @@ function setTheme(dark) {
   byId('themeButton').title = dark ? 'Use light mode' : 'Use dark mode';
 }
 
-let dark = matchMedia('(prefers-color-scheme: dark)').matches;
+let dark = true;
 try {
   const saved = localStorage.getItem('poseguard.theme');
   if (saved) dark = saved === 'dark';

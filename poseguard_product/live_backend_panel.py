@@ -119,8 +119,9 @@ def render_live_backend_panel():
             return
 
         left.link_button(
-            "Open live reviewer ↗",
+            "Open live reviewer",
             client.base_url + "/reviewer/",
+            icon=":material/open_in_new:",
             use_container_width=True,
         )
         worker = status.get("inference_worker") or {}

@@ -1,0 +1,199 @@
+@font-face {
+  font-family: Barlow;
+  src: url("fonts/barlow-condensed.woff2") format("woff2");
+  font-weight: 600;
+  font-display: swap;
+}
+@font-face {
+  font-family: Plex;
+  src: url("fonts/plex-sans.woff2") format("woff2");
+  font-weight: 100 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Plex Mono";
+  src: url("fonts/plex-mono.woff2") format("woff2");
+  font-display: swap;
+}
+:root {
+  color-scheme: dark;
+  --base: #080d19;
+  --ink: #f3f4f9;
+  --ice: #85e6ff;
+  --violet: #a287ff;
+  --muted: #aab6cd;
+  --line: #29344b;
+  --mono: "Plex Mono", monospace;
+  font: 16px/1.55 Plex, system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--base);
+}
+* { box-sizing: border-box }
+body, h1, h2, h3, p, figure, pre { margin: 0 }
+a, button { text-decoration: none; color: inherit; font: inherit; cursor: pointer }
+a:hover, .inline { color: var(--ice); text-decoration: underline; text-underline-offset: 5px }
+button { background: none; padding: 0; border: 0 }
+:focus-visible { outline: 2px solid var(--ice); outline-offset: 5px }
+svg:not(#plot) { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round }
+.wrap { max-width: 1310px; width: 89%; margin-inline: auto }
+.skip { position: absolute; top: -100px; left: 16px; padding: 12px; background: var(--base) }
+.skip:focus { top: 18px }
+.top, nav, .logo, .source, .byline, .actions, .actions a, .frame-head, .monitor-data,
+.controls, .result-head, .segments, footer, footer a { display: flex; align-items: center }
+.top, .frame-head, .result-head { justify-content: space-between }
+.top { min-height: 83px; border-bottom: 1px solid var(--line); gap: 20px }
+.logo, h1, h2 { font-family: Barlow, "Arial Narrow", sans-serif; font-weight: 600; text-transform: uppercase }
+.logo { gap: 10px; font-size: 25px; letter-spacing: .035em }
+.logo:hover { color: var(--ink); text-decoration: none }
+nav { margin-left: auto; color: #c1cbe0; gap: 34px }
+nav, .source, footer { font-size: 14px }
+.source { padding-left: 34px; border-left: 1px solid var(--line); margin-left: 14px; gap: 8px }
+.source svg { color: var(--ice) }
+.hero, .bench { display: grid; grid-template-columns: 44% minmax(0, 1fr); column-gap: 5%; align-items: center }
+.hero { padding-block: 50px 37px; row-gap: 29px }
+.byline, .eyebrow, .frame-head, .monitor-data, .controls, figcaption, .terminal, code, td {
+  font: 400 12px/1.5 var(--mono);
+}
+.byline, .eyebrow, .frame-head, .transport { letter-spacing: .075em; text-transform: uppercase }
+.byline { gap: 11px; color: var(--muted) }
+.byline span { color: var(--ice); padding-right: 11px; border-right: 1px solid #54617a }
+h1 { font-size: clamp(48px, 6.65vw, 98px); letter-spacing: -.023em; line-height: .93; margin: 22px 0 27px }
+h1 span { color: var(--violet) }
+p { color: var(--muted); max-width: 56ch; text-wrap: pretty }
+.intro p { font-size: clamp(17px, 1.34vw, 20px); max-width: 43ch }
+.actions { margin-top: 30px; gap: 29px; flex-wrap: wrap }
+.actions a { font-size: 15px; font-weight: 550; gap: 13px }
+.button { color: #050d19; background: var(--ice); padding: 13px 19px; border-radius: 3px }
+.button:hover, #play:hover { background: #c0f4ff; color: #020515; text-decoration: none }
+.text-link svg { color: var(--violet) }
+figure { min-width: 0 }
+.frame-head { color: var(--muted); margin-bottom: 11px }
+.frame-head strong { font-weight: 400; color: var(--ink) }
+.frame-head strong span { color: var(--violet); margin: 0 4px }
+.instrument {
+  position: relative;
+  background-color: #0b1222;
+  background-image: radial-gradient(#859dc147 .85px,transparent 1px);
+  background-size: 19px 19px;
+  background-position: center;
+  border: 1px solid #25334b;
+}
+#plot { width: 100%; display: block; aspect-ratio: 1.52; height: auto }
+#plot text { font: 7px var(--mono); letter-spacing: .035em }
+.registration {
+  position: absolute;
+  inset: -1px;
+  pointer-events: none;
+  --edge: linear-gradient(#8c9ab3, #8c9ab3);
+  background:
+    var(--edge) left top, var(--edge) left top, var(--edge) right top, var(--edge) right top,
+    var(--edge) left bottom, var(--edge) left bottom, var(--edge) right bottom, var(--edge) right bottom;
+  background-size: 14px 1px, 1px 14px;
+  background-repeat: no-repeat;
+}
+.registration::before {
+  content: "";
+  position: absolute;
+  inset: 10% 2%;
+  background: repeating-linear-gradient(#9dadd960 0 1px, transparent 1px 11px) left / 5px 100% no-repeat,
+              repeating-linear-gradient(#9dadd960 0 1px, transparent 1px 11px) right / 5px 100% no-repeat;
+}
+.monitor-data { gap: 24px; margin-top: 9px; color: var(--muted) }
+.monitor-data strong { color: var(--ice); padding-left: 9px; white-space: nowrap; font-weight: 400 }
+#trail { margin-left: auto; color: var(--ink); min-height: 33px }
+#trail::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 8px; border: 1px solid var(--violet) }
+#trail[aria-pressed=true]::before { background: var(--violet); box-shadow: inset 0 0 0 2px #080d19 }
+figcaption { color: #939fba; font-size: 11px }
+.controls { grid-column: 1 / -1; gap: 22px; padding: 21px 0; border-block: 1px solid var(--line) }
+.transport { color: #c7d3ea }
+#play { background: var(--ice); color: var(--base); display: grid; place-items: center; width: 39px; height: 39px; border-radius: 50% }
+#play svg { fill: currentColor }
+.ruler { position: relative; flex: 1; height: 40px }
+.ruler::before, .ruler::after {
+  content: ""; position: absolute; top: 0; left: 5px; right: 5px; pointer-events: none;
+  background: repeating-linear-gradient(to right,#4e5b77 0 1px,transparent 1px calc(100% / 75));
+  height: 7px;
+}
+.ruler::after { background: repeating-linear-gradient(to right,#8794b0 0 1px,transparent 1px calc(100% / 15)); height: 12px }
+#position { width: 100%; height: 40px; cursor: ew-resize; margin: 0; appearance: none; background: transparent }
+#position::-webkit-slider-runnable-track { height: 3px; background: linear-gradient(to right,var(--violet) var(--progress),#354463 var(--progress)) }
+#position::-moz-range-track { height: 3px; background: linear-gradient(to right,var(--violet) var(--progress),#354463 var(--progress)) }
+#position::-webkit-slider-thumb { appearance: none; width: 9px; height: 24px; background: var(--ink); margin-top: -10px; border-radius: 1px }
+#position::-moz-range-thumb { border: 0; width: 9px; height: 24px; background: var(--ink); border-radius: 1px }
+#step { white-space: nowrap; font-size: 14px }
+.section { padding: 60px 0 76px; border-bottom: 1px solid var(--line) }
+#pipeline { padding-top: 30px }
+.eyebrow { color: var(--violet) }
+h2 { margin: 15px 0 20px; font-size: clamp(39px, 4.1vw, 60px); line-height: 1; letter-spacing: -.015em }
+h3 { font-size: 19px; font-weight: 550; letter-spacing: -.015em }
+.steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 40px; margin-top: 45px }
+.steps article + article { border-left: 1px solid var(--line); padding-left: 38px }
+.steps svg:not(#plot) { width: 30px; height: 30px; color: var(--ice); margin-bottom: 12px }
+.steps p, .note { font-size: 15px; margin-top: 10px }
+.bench p + p { margin-top: 16px }
+.bench .note { border-left: 2px solid var(--violet); padding-left: 15px }
+.result-head { gap: 8px; flex-wrap: wrap }
+.segments { gap: 3px; font-size: 13px }
+.segments button { padding: 8px 13px; color: var(--muted); border: 1px solid var(--line) }
+.segments button[aria-pressed=true] { color: #d9d0ff; background: #201b43; border-color: #8770ea }
+table { width: 100%; margin: 20px 0 12px; border-collapse: collapse; text-align: right }
+caption, small { color: var(--muted); text-align: left; font-size: 13px }
+td, th { padding: 12px 0; border-bottom: 1px solid var(--line); font-size: 15px }
+th { font-weight: 500 }
+th:first-child { text-align: left }
+tbody tr:last-child { color: var(--ice) }
+.terminal { min-width: 0; border-left: 2px solid var(--violet); background: #0f172b; padding: 22px; color: #c8d5eb }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 2; margin-top: 14px; color: var(--ice) }
+#copy { min-height: 36px; padding-inline: 12px; border: 1px solid #495979 }
+#copy:hover { background: #203253 }
+aside { display: flex; gap: 24px; padding: 25px 0; font-size: 15px; border-bottom: 1px solid var(--line) }
+aside strong { color: #dacaff; flex: none }
+aside p { max-width: none }
+footer { padding-block: 42px; gap: 25px; flex-wrap: wrap; color: var(--muted) }
+footer .logo { margin-right: auto; font-size: 20px }
+footer a { gap: 6px }
+footer a svg:not(#plot) { width: 13px; height: 13px }
+@media(max-width: 1090px) {
+  .actions { gap: 16px }
+  .actions a { font-size: 14px }
+  .monitor-data { gap: 12px; font-size: 11px }
+  .monitor-data strong { display: block; padding: 0; color: var(--ice) }
+  .steps { gap: 24px }
+  .steps article + article { padding-left: 24px }
+  td,th { font-size: 13px }
+  .wrap { width: 91% }
+}
+@media(max-width: 835px) {
+  .wrap { width: min(90%, 620px) }
+  nav { display: none }
+  .top { min-height: 68px }
+  .source { border: 0; padding: 0 }
+  .hero, .bench, .steps { grid-template-columns: minmax(0, 1fr) }
+  .hero { padding: 36px 0 18px; row-gap: 30px }
+  h1 { font-size: clamp(49px, 13.2vw, 85px); margin: 14px 0 19px }
+  .actions { margin-top: 20px; gap: 20px }
+  .controls { margin-top: -14px; gap: 15px; padding-block: 13px }
+  .section { padding-block: 40px }
+  .steps { margin-top: 25px }
+  .steps article + article { border: 0; padding-left: 0 }
+  .steps svg:not(#plot) { margin: 0 12px 0 0; width: 25px; height: 25px; vertical-align: middle }
+  .steps h3 { display: inline; vertical-align: middle }
+  .bench { row-gap: 24px }
+  .terminal { padding: 14px }
+  aside { flex-direction: column; gap: 10px }
+  footer { gap: 14px; font-size: 12px }
+  footer .logo { width: 100% }
+}
+@media(max-width: 540px) {
+  .transport, #plot text, #plot path { display: none }
+  .button { padding-inline: 13px }
+  .intro p { font-size: 16px }
+  .actions a { gap: 6px }
+  .monitor-data { font-size: 10px; gap: 9px }
+  .monitor-data strong { font-size: 12px }
+  #trail { min-height: 38px }
+  .result-head h3 { margin-bottom: 5px }
+  .frame-head, figcaption { font-size: 10px }
+  td, th { font-size: 12px }
+  .steps h3 { font-size: 17px }
+}

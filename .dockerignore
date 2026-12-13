@@ -16,3 +16,5 @@
 !sample_data/**/C_D_0001_keypoints.csv
 !sample_data/**/B_D_0077_keypoints.csv
 !sample_data/Fall/Bed/B_D_0001.mp4
+!site/fonts/*.woff2
+!site/fonts/OFL-*.txt

@@ -4,6 +4,18 @@ PoseGuard runs a single camera or MP4 replay on a local CPU. MediaPipe extracts 
 
 **Research prototype.** A missed alert cannot establish safety. The local mock notifier has no connection to caregivers or emergency services. The six demo recordings include a known false positive.
 
+## Explore a sample in your browser
+
+![PoseGuard motion study with the current pose in ice blue and three earlier poses in violet](docs/project-page.png)
+
+From the repository root, start a static server with Python 3.
+
+```bash
+python -m http.server 8080 --bind 127.0.0.1 --directory site
+```
+
+Open the [interactive tour](http://127.0.0.1:8080/). Press Play or use the arrow keys on the timeline. Turn off **Motion trail** to isolate the current pose. The tour replays bundled landmarks and five precomputed scores. It never opens a camera or connects to the reviewer. See [data and playback notes](docs/tour.md) for the source, timing and packaging instructions.
+
 ## Start a monitored replay
 
 With Docker and Compose v2, run these commands from the repository root. The demo builds its model from the included CSVs and starts a looping MP4. No camera, pretrained download or external account is needed.
@@ -17,7 +29,7 @@ Open the [reviewer](http://127.0.0.1:8010/reviewer/). Switch between centered an
 
 ![PoseGuard reviewer during a real MP4 replay with a confirmed event, the model version and processing metrics](docs/reviewer.png)
 
-The reviewer supports light and dark modes and displays skeletons without sending video to the browser. The probability chart resets at stream discontinuities. The queue counts show when work is accumulating even if classification is fast.
+The reviewer starts in dark mode. Use the theme control to switch to light mode. Toggle **Trail** to inspect recent joint motion. The browser receives keypoints without the video. The chart shows the last 10, 30 or 80 windows and resets at stream discontinuities. The queue counts show when work is accumulating even if classification is fast.
 
 [Deployment and rollback](docs/deployment.md) · [Camera setup](docs/camera.md) · [Model format](docs/onnx.md) · [Monitoring](docs/metrics.md) · [Benchmark protocol](docs/benchmark.md)
 

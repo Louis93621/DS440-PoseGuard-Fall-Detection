@@ -1,8 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
   <meta name="referrer" content="no-referrer">
   <title>PoseGuard · Reviewer console</title>
   <link rel="stylesheet" href="./styles.css">
@@ -12,22 +13,23 @@
   <header>
     <div class="wrap bar">
       <div class="brand">
-        <svg viewBox="0 0 36 36" width="34" height="34" fill="none" aria-hidden="true">
-          <rect width="36" height="36" rx="10" fill="#006e64"/>
-          <path d="M8 14V9h5m10 0h5v5m0 8v5h-5m-10 0H8v-5M6 18h7l3-6 4 12 3-6h7" stroke="#c8fff2" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        <svg aria-hidden="true" viewBox="0 0 42 40" xmlns="http://www.w3.org/2000/svg" fill="none">
+          <path d="M2 36 12 4h13c7 0 11 4.8 9.2 10.6C32.7 20 27.8 23 21 23h-3l-4.2 13z" fill="#9980ff"/>
+          <path d="m14 36 6-20h8c6.5 0 9.5-2.5 10.7-5.8C40 23 32 28 22.8 28l-2.5 8z" fill="#85e6ff"/>
+          <circle cx="24" cy="11" r="3.1" fill="#090e1c"/>
         </svg>
         PoseGuard<span>Reviewer console</span>
       </div>
       <div class="bar-tools">
-        <a class="review-link" href="#events" aria-label="Review recent events">
+        <a id="reviewQueue" class="review-link" href="#events" aria-label="Review recent events">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 16H5c2-2 2-4 2-7a5 5 0 0 1 10 0c0 3 0 5 2 7ZM10 20h4M12 4V2"/></svg>
-          <span>Review queue</span><b id="pendingCount">—</b>
+          <span>Pending · last 50</span><b id="pendingCount">—</b>
         </a>
         <span id="connectionBadge" class="status" role="status">Connecting</span>
         <a href="/docs" target="_blank" rel="noopener noreferrer">API docs
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 15 15 5M5 5h10v10"/></svg>
         </a>
-        <button id="themeButton" type="button" aria-label="Dark mode" aria-pressed="false" title="Dark mode">
+        <button id="themeButton" type="button" aria-label="Dark mode" aria-pressed="true" title="Use light mode">
           <svg viewBox="0 0 24 24" aria-hidden="true" class="moon"><path d="M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z"/></svg>
           <svg viewBox="0 0 24 24" aria-hidden="true" class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2m10-10h-2M4 12H2M5 5l1.5 1.5m11 11L19 19m0-14-1.5 1.5m-11 11L5 19"/></svg>
         </button>
@@ -59,6 +61,11 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/><circle cx="12" cy="12" r="3"/></svg>
             <span id="viewMode">Centered</span>
           </button>
+          <div class="reticle" aria-hidden="true"></div>
+          <button type="button" id="trailButton" aria-label="Motion trail" aria-pressed="true" title="Show recent joint motion">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h7M3 12h4m-4 5h7"/><circle cx="15" cy="12" r="6"/></svg>
+            <span>Trail</span>
+          </button>
           <canvas id="skeletonCanvas" role="img" aria-label="Pose keypoints without camera imagery"></canvas>
           <div id="canvasEmpty" class="center">Waiting for pose frames…</div>
           <span class="privacy"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="8" width="12" height="9" rx="2"/><path d="M7 8V6a3 3 0 0 1 6 0v2"/></svg>Keypoints only</span>
@@ -78,16 +85,24 @@
         </div>
         <div class="reading">
           <strong id="probabilityValue">—</strong>
-          <div><span id="predictionLabel">Awaiting inference</span><small id="windowLabel">Window —</small></div>
+          <div><span id="predictionLabel">Awaiting inference</span><small><span id="windowLabel">Window —</span><span id="scoreAge"></span></small></div>
         </div>
         <div class="sparkline">
-          <canvas id="probabilityCanvas" tabindex="0" role="img" aria-describedby="chartHelp" aria-label="Fall probability in the last 80 inference windows"></canvas>
-          <output id="chartTip" hidden></output>
+          <canvas id="probabilityCanvas" tabindex="0" role="img" aria-describedby="chartHelp" aria-label="Recent fall probabilities"></canvas>
+          <span id="chartTip" aria-hidden="true" hidden></span>
           <span id="chartEmpty" class="center">Waiting for predictions…</span>
         </div>
-        <span class="sr-only" id="chartHelp">Use the left and right arrow keys to inspect a window. Escape returns to live.</span>
+        <span class="sr-only" id="chartHelp">Use the left and right arrow keys to inspect a window. Home and End select the oldest and newest windows. Escape returns to live.</span>
+        <span class="sr-only" id="chartSelection" role="status" aria-atomic="true"></span>
         <div class="legend">
-          <span id="historyLabel">Recent windows</span>
+          <div class="range">
+            <span id="historyLabel">Recent windows</span>
+            <select id="historyLimit" aria-label="Maximum windows shown" title="Maximum windows shown">
+              <option value="10">Last 10</option>
+              <option value="30">Last 30</option>
+              <option value="80" selected>Last 80</option>
+            </select>
+          </div>
           <span id="thresholdLabel">Threshold —</span>
         </div>
         <dl class="readouts">
@@ -100,12 +115,12 @@
 
     <section class="panel performance" aria-label="Latest pipeline metrics">
       <dl>
-        <div><dt>Feature extraction</dt><dd id="featureLatency">—</dd></div>
-        <div><dt>Model execution</dt><dd id="modelLatency">—</dd></div>
-        <div><dt>Age at prediction</dt><dd id="frameAge">—</dd></div>
-        <div><dt>Predictions</dt><dd id="predictionCount">—</dd></div>
-        <div><dt>Queue drops</dt><dd id="queueDrops">—</dd></div>
-        <div><dt>Inference errors</dt><dd id="errorCount">—</dd></div>
+        <div><dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16M8 4v6m8-1v6m-6-1v6"/></svg>Feature extraction</dt><dd id="featureLatency">—</dd></div>
+        <div><dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6h12v12H6zM9 3v3m6-3v3m6 3h-3m3 6h-3m-3 6v-3m-6 3v-3m-6-3h3m-3-6h3M10 10h4v4h-4z"/></svg>Model execution</dt><dd id="modelLatency">—</dd></div>
+        <div><dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7v5l3 2M9 2h6m3 4 2-2M12 4a9 9 0 1 0 .01 0"/></svg>Age at prediction</dt><dd id="frameAge">—</dd></div>
+        <div><dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7v10m5-14v18m5-14v10m5-7v4"/></svg>Predictions</dt><dd id="predictionCount">—</dd></div>
+        <div><dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16M4 9h11M4 14h5m8-1v8m-4-4 4 4 4-4"/></svg>Queue drops</dt><dd id="queueDrops">—</dd></div>
+        <div><dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8v5m0 3v.2M10 4 2 18c-.6 1 0 2 1.4 2h17.2c1.4 0 2-1 1.4-2L14 4q-2-3-4 0Z"/></svg>Inference errors</dt><dd id="errorCount">—</dd></div>
       </dl>
     </section>
 

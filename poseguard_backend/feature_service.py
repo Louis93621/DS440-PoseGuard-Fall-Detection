@@ -42,6 +42,7 @@ class WindowPacket:
     mean_pose_conf: float
     feature_vector: Dict[str, float]
     segment_id: int = 0
+    replay_id: int = 0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -227,4 +228,5 @@ class SlidingWindowFeatureService:
             mean_pose_conf=mean_pose_conf,
             feature_vector=feature_vector,
             segment_id=self._segment_id,
+            replay_id=int(last.get("replay_id", 0) or 0),
         )

@@ -235,3 +235,15 @@ def test_shutdown_releases_queue_consumers_and_requires_fresh_output():
     with TestClient(app) as client:
         assert client.get("/health/ready").status_code == 503
         assert not state.inference_ready()
+
+
+def test_operational_pages_discourage_indexing_and_caching():
+    dashboard = Path(__file__).resolve().parents[1] / "poseguard_backend" / "reviewer_dashboard"
+    app = create_app(BackendState(), queue.Queue(), reviewer_dashboard_dir=str(dashboard))
+    with TestClient(app) as client:
+        for route in ("/reviewer/", "/api/v1/status", "/api/v1/model", "/health/ready", "/metrics"):
+            response = client.get(route)
+            assert response.headers["X-Robots-Tag"] == "noindex, nofollow"
+            assert response.headers["Referrer-Policy"] == "no-referrer"
+            if route != "/reviewer/":
+                assert response.headers["Cache-Control"] == "no-store"

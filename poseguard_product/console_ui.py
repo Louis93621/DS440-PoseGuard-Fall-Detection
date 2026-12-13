@@ -1,5 +1,6 @@
 """Small presentation helpers shared by the offline and live review pages."""
 
+from base64 import b64encode
 from html import escape
 from pathlib import Path
 
@@ -17,21 +18,30 @@ def header(live=False):
         initial_sidebar_state="collapsed",
     )
     css = (Path(__file__).parent / "assets/style.css").read_text(encoding="utf-8")
+    site = Path(__file__).resolve().parents[1] / "site"
+    for name, family, weight in (
+        ("plex-sans", "IBM Plex Sans", "100 700"),
+        ("plex-mono", "IBM Plex Mono", "400"),
+        ("barlow-condensed", "Barlow Condensed", "600"),
+    ):
+        font = site / "fonts" / f"{name}.woff2"
+        if font.is_file():
+            data = b64encode(font.read_bytes()).decode("ascii")
+            css += (
+                f"@font-face{{font-family:'{family}';font-style:normal;font-weight:{weight};"
+                f"font-display:swap;src:url(data:font/woff2;base64,{data}) format('woff2')}}"
+            )
+    logo = site / "mark.svg"
+    mark = ""
+    if logo.is_file():
+        data = b64encode(logo.read_bytes()).decode("ascii")
+        mark = f'<img src="data:image/svg+xml;base64,{data}" alt="" width="32" height="31">'
     st.markdown(f"<style>{css}</style>", unsafe_allow_html=True)
     with st.container(key="masthead"):
         brand, switch = st.columns([4, 1], vertical_alignment="center")
         with brand:
             st.markdown(
-                """
-            <div class="pg-brand">
-              <svg viewBox="0 0 36 36" width="34" height="34" fill="none" aria-hidden="true">
-                <rect width="36" height="36" rx="10" fill="#006e64"/>
-                <path d="M8 14V9h5m10 0h5v5m0 8v5h-5m-10 0H8v-5M6 18h7l3-6 4 12 3-6h7"
-                      stroke="#c8fff2" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-              </svg>
-              PoseGuard<span>Analysis console</span>
-            </div>
-            """,
+                f'<div class="pg-brand">{mark}POSEGUARD<span>Analysis console</span></div>',
                 unsafe_allow_html=True,
             )
         with switch:

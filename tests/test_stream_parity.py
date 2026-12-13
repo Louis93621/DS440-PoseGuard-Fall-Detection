@@ -97,6 +97,7 @@ def test_registered_worker_matches_offline_forest_on_six_raw_clips(tmp_path, mon
 
     results = [predictions.get_nowait() for _ in offsets]
     for index, (result, (segment, start)) in enumerate(zip(results, offsets)):
+        assert result.replay_id == segment
         assert (result.window_index, result.segment_id) == (index, segment)
         assert (result.start_frame_id, result.end_frame_id, result.n_frames) == (start, start + 29, 30)
         assert (result.model_name, result.feature_count) == ("rf", 153)

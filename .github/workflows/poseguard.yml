@@ -79,13 +79,20 @@ jobs:
           PY
       - name: Verify the live model, demo event and Prometheus scrape
         run: python scripts/smoke_edge.py --prometheus http://127.0.0.1:9090
-      - name: Exercise the reviewer in Chrome
+      - name: Exercise playback and event review in Chrome
         run: |
           npm install --prefix "$RUNNER_TEMP/reviewer" --no-save --ignore-scripts playwright-core@1.56.1
           export NODE_PATH="$RUNNER_TEMP/reviewer/node_modules"
           export CHROME_PATH
           CHROME_PATH="$(command -v google-chrome)"
           node scripts/check_reviewer.cjs
+          node scripts/check_site.cjs
+      - name: Package the static tour
+        uses: actions/upload-artifact@v4
+        with:
+          name: poseguard-tour
+          path: site/
+          if-no-files-found: error
       - name: Inspect failed services
         if: failure()
         run: |

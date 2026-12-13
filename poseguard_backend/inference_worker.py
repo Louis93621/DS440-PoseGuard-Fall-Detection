@@ -50,6 +50,7 @@ class InferenceResult:
     predicted_label_name: str
     threshold: float
     segment_id: int = 0
+    replay_id: int = 0
     runtime: str = "sklearn"
     model_version: str = "unversioned"
     model_sha256: str = ""
@@ -211,6 +212,7 @@ class InferenceWorker:
             predicted_label_name=predicted_label_name,
             threshold=self.threshold,
             segment_id=window_packet.segment_id,
+            replay_id=window_packet.replay_id,
             runtime=self.runtime,
             model_version=self.model_version,
             model_sha256=self.model_sha256,

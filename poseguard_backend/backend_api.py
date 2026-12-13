@@ -431,6 +431,17 @@ def create_app(
         version="0.5.0",
         description="Edge-first real-time backend with reviewer dashboard for privacy-preserving fall detection.",
     )
+
+    @app.middleware("http")
+    async def local_only_headers(request, call_next):
+        response = await call_next(request)
+        response.headers["X-Robots-Tag"] = "noindex, nofollow"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        if request.url.path.startswith(("/api/", "/health/", "/metrics")):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
     app.state.telemetry = telemetry
     app.state.backend_state = state
     app.state.pose_output_queue = pose_output_queue
@@ -441,6 +452,10 @@ def create_app(
     app.state.ws_manager = ConnectionManager()
     app.state.pose_bridge_task = None
     app.state.inference_bridge_task = None
+
+    fonts = Path(__file__).resolve().parents[1] / "site" / "fonts"
+    if fonts.is_dir():
+        app.mount("/fonts", StaticFiles(directory=str(fonts)), name="fonts")
 
     reviewer_path = Path(reviewer_dashboard_dir).expanduser().resolve() if reviewer_dashboard_dir else None
     if reviewer_path and reviewer_path.exists():

@@ -23,6 +23,7 @@ RUN python train_fallvision_baseline_tqdm.py --data_root sample_data --output_di
     mkdir /payload/app && cp sample_data/Fall/Bed/B_D_0001.mp4 /payload/app/demo.mp4
 
 FROM scratch AS code
+COPY site/fonts/ /site/fonts/
 COPY poseguard_backend/ /poseguard_backend/
 COPY poseguard_product/ /poseguard_product/
 COPY poseguard_edge/__init__.py poseguard_edge/runtime.py poseguard_edge/registry.py /poseguard_edge/
