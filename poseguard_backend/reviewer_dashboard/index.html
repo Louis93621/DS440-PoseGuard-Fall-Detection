@@ -1,162 +1,180 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>PoseGuard Reviewer Dashboard</title>
-    <link rel="stylesheet" href="./styles.css" />
-  </head>
-  <body>
-    <header class="topbar">
-      <div>
-        <p class="eyebrow">PoseGuard</p>
-        <h1>Reviewer Dashboard</h1>
-        <p class="subcopy">Live pose review, fall probability tracking, and confirmed event management from the Phase 4 backend.</p>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>PoseGuard · Reviewer console</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="wrap bar">
+      <div class="brand">
+        <svg viewBox="0 0 36 36" width="34" height="34" fill="none" aria-hidden="true">
+          <rect width="36" height="36" rx="10" fill="#006e64"/>
+          <path d="M8 14V9h5m10 0h5v5m0 8v5h-5m-10 0H8v-5M6 18h7l3-6 4 12 3-6h7" stroke="#c8fff2" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        PoseGuard<span>Reviewer console</span>
       </div>
-      <div class="topbar-actions">
-        <span id="connectionBadge" class="badge badge-muted">Connecting</span>
-        <a class="link-btn" href="/docs" target="_blank" rel="noreferrer">API Docs</a>
+      <div class="bar-tools">
+        <a class="review-link" href="#events" aria-label="Review recent events">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 16H5c2-2 2-4 2-7a5 5 0 0 1 10 0c0 3 0 5 2 7ZM10 20h4M12 4V2"/></svg>
+          <span>Review queue</span><b id="pendingCount">—</b>
+        </a>
+        <span id="connectionBadge" class="status" role="status">Connecting</span>
+        <a href="/docs" target="_blank" rel="noopener noreferrer">API docs
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 15 15 5M5 5h10v10"/></svg>
+        </a>
+        <button id="themeButton" type="button" aria-label="Dark mode" aria-pressed="false" title="Dark mode">
+          <svg viewBox="0 0 24 24" aria-hidden="true" class="moon"><path d="M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z"/></svg>
+          <svg viewBox="0 0 24 24" aria-hidden="true" class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2m10-10h-2M4 12H2M5 5l1.5 1.5m11 11L19 19m0-14-1.5 1.5m-11 11L5 19"/></svg>
+        </button>
       </div>
-    </header>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="overview">
+      <div class="heading">
+        <h1>Live monitoring</h1>
+        <span id="pipelineReadyPill" class="status pill" role="status">Checking pipeline</span>
+      </div>
+      <dl class="model">
+        <div><dt>Runtime</dt><dd id="runtimeValue">—</dd></div>
+        <div><dt>Model version</dt><dd id="modelVersion">—</dd></div>
+        <div><dt>SHA-256</dt><dd><code id="modelSha">—</code></dd></div>
+      </dl>
+    </div>
 
-    <main class="dashboard-grid">
-      <section class="panel live-panel">
-        <div class="panel-header">
-          <div>
-            <p class="panel-kicker">Live pose stream</p>
-            <h2>Skeleton View</h2>
-          </div>
-          <div class="panel-meta">
-            <span id="cameraIdPill" class="chip">camera —</span>
-            <span id="frameIdPill" class="chip">frame —</span>
-          </div>
+    <div class="streams">
+      <section class="panel pose">
+        <div class="panel-head">
+          <h2><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5M8 12h8m-4 0v3m-2 2 2-2 2 2"/><circle cx="12" cy="8.5" r="1.5"/></svg>Pose stream</h2>
+          <span id="cameraIdPill" class="mono">—</span>
         </div>
-        <div class="canvas-shell">
-          <canvas id="skeletonCanvas"></canvas>
-          <div id="canvasEmpty" class="empty-state">Waiting for pose frames…</div>
+        <div class="viewport">
+          <div class="capture-info"><span id="sourceType">Source</span></div>
+          <button type="button" id="focusButton" aria-label="Center on pose" aria-pressed="true" title="Switch between centered and full-frame views">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/><circle cx="12" cy="12" r="3"/></svg>
+            <span id="viewMode">Centered</span>
+          </button>
+          <canvas id="skeletonCanvas" role="img" aria-label="Pose keypoints without camera imagery"></canvas>
+          <div id="canvasEmpty" class="center">Waiting for pose frames…</div>
+          <span class="privacy"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="8" width="12" height="9" rx="2"/><path d="M7 8V6a3 3 0 0 1 6 0v2"/></svg>Keypoints only</span>
+          <span id="frameIdPill" class="mono">—</span>
         </div>
-        <div class="mini-grid">
-          <div class="metric-card">
-            <span class="metric-label">Pose Confidence</span>
-            <strong id="poseConfValue">—</strong>
-          </div>
-          <div class="metric-card">
-            <span class="metric-label">Detected</span>
-            <strong id="poseDetectedValue">—</strong>
-          </div>
-          <div class="metric-card">
-            <span class="metric-label">Input FPS</span>
-            <strong id="poseFpsValue">—</strong>
-          </div>
-          <div class="metric-card">
-            <span class="metric-label">Video</span>
-            <strong id="videoPathValue">—</strong>
-          </div>
-        </div>
+        <dl class="readouts">
+          <div><dt>Detection</dt><dd id="poseDetectedValue">—</dd></div>
+          <div><dt>Confidence</dt><dd id="poseConfValue">—</dd></div>
+          <div><dt>Input rate</dt><dd id="poseFpsValue">—</dd></div>
+          <div><dt>Last pose</dt><dd id="poseAgeValue">—</dd></div>
+        </dl>
       </section>
-
-      <section class="panel status-panel">
-        <div class="panel-header">
-          <div>
-            <p class="panel-kicker">Live backend state</p>
-            <h2>Inference Status</h2>
-          </div>
-          <span id="pipelineReadyPill" class="chip">ready —</span>
+      <section class="panel risk">
+        <div class="panel-head">
+          <h2><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>Fall probability</h2>
+          <span id="eventStateBadge" class="status pill" role="status">Waiting</span>
         </div>
-
-        <div class="headline-metrics">
-          <div>
-            <span class="metric-label">Event State</span>
-            <div id="eventStateBadge" class="state-badge state-normal">NORMAL</div>
-          </div>
-          <div>
-            <span class="metric-label">Fall Probability</span>
-            <strong id="probabilityValue" class="probability-text">0.000</strong>
-          </div>
+        <div class="reading">
+          <strong id="probabilityValue">—</strong>
+          <div><span id="predictionLabel">Awaiting inference</span><small id="windowLabel">Window —</small></div>
         </div>
-
-        <div class="progress-wrap">
-          <div class="progress-track">
-            <div id="probabilityBar" class="progress-fill"></div>
-            <div id="thresholdMarker" class="threshold-marker"></div>
-          </div>
-          <div class="progress-legend">
-            <span id="thresholdLabel">threshold 0.50</span>
-            <span id="windowLabel">window —</span>
-          </div>
+        <div class="sparkline">
+          <canvas id="probabilityCanvas" tabindex="0" role="img" aria-describedby="chartHelp" aria-label="Fall probability in the last 80 inference windows"></canvas>
+          <output id="chartTip" hidden></output>
+          <span id="chartEmpty" class="center">Waiting for predictions…</span>
         </div>
-
-        <div class="sparkline-shell">
-          <canvas id="probabilityCanvas"></canvas>
+        <span class="sr-only" id="chartHelp">Use the left and right arrow keys to inspect a window. Escape returns to live.</span>
+        <div class="legend">
+          <span id="historyLabel">Recent windows</span>
+          <span id="thresholdLabel">Threshold —</span>
         </div>
-
-        <div class="mini-grid compact">
-          <div class="metric-card">
-            <span class="metric-label">Prediction</span>
-            <strong id="predictionLabel">—</strong>
-          </div>
-          <div class="metric-card">
-            <span class="metric-label">Peak Event Probability</span>
-            <strong id="eventPeakValue">—</strong>
-          </div>
-          <div class="metric-card">
-            <span class="metric-label">Current Event</span>
-            <strong id="currentEventValue">—</strong>
-          </div>
-          <div class="metric-card">
-            <span class="metric-label">Cooldown</span>
-            <strong id="cooldownValue">—</strong>
-          </div>
-        </div>
+        <dl class="readouts">
+          <div><dt>Event peak</dt><dd id="eventPeakValue">—</dd></div>
+          <div><dt>Current event</dt><dd id="currentEventValue">—</dd></div>
+          <div><dt>Cooldown</dt><dd id="cooldownValue">—</dd></div>
+        </dl>
       </section>
+    </div>
 
-      <section class="panel events-panel">
-        <div class="panel-header">
-          <div>
-            <p class="panel-kicker">Persisted review queue</p>
-            <h2>Confirmed Events</h2>
-          </div>
-          <button id="refreshEventsBtn" class="link-btn" type="button">Refresh</button>
+    <section class="panel performance" aria-label="Latest pipeline metrics">
+      <dl>
+        <div><dt>Feature extraction</dt><dd id="featureLatency">—</dd></div>
+        <div><dt>Model execution</dt><dd id="modelLatency">—</dd></div>
+        <div><dt>Age at prediction</dt><dd id="frameAge">—</dd></div>
+        <div><dt>Predictions</dt><dd id="predictionCount">—</dd></div>
+        <div><dt>Queue drops</dt><dd id="queueDrops">—</dd></div>
+        <div><dt>Inference errors</dt><dd id="errorCount">—</dd></div>
+      </dl>
+    </section>
+
+    <div class="details">
+      <section class="panel events" id="events" tabindex="-1">
+        <div class="panel-head">
+          <h2><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 16H5c2-2 2-4 2-7a5 5 0 0 1 10 0c0 3 0 5 2 7ZM10 20h4M12 4V2"/></svg>Confirmed events</h2>
+          <button id="refreshEventsBtn" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 7m1-13v6h-6"/></svg>Refresh
+          </button>
         </div>
-
+        <div class="event-tools">
+          <label><input id="pendingOnly" type="checkbox"> Pending only</label>
+          <small id="eventCount">Latest 50 events</small>
+        </div>
+        <p id="eventFeedback" role="status"></p>
         <div class="table-shell">
-          <table>
-            <thead>
-              <tr>
-                <th>Event ID</th>
-                <th>State</th>
-                <th>ACK</th>
-                <th>Peak Prob.</th>
-                <th>Confirmed At</th>
-                <th>Action</th>
-              </tr>
-            </thead>
+          <table aria-label="Most recent confirmed events">
+            <thead><tr><th>Event ID</th><th>Confirmed</th><th>Peak</th><th>Review</th><th>Action</th></tr></thead>
             <tbody id="eventsTableBody"></tbody>
           </table>
-          <div id="eventsEmpty" class="empty-state inline">No confirmed events yet.</div>
+          <p id="eventsEmpty">Loading events…</p>
         </div>
       </section>
-
-      <section class="panel snapshot-panel">
-        <div class="panel-header">
-          <div>
-            <p class="panel-kicker">Operational snapshot</p>
-            <h2>Backend Summary</h2>
-          </div>
+      <section class="panel health">
+        <div class="panel-head">
+          <h2><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h1m-1 10h1"/></svg>Pipeline health</h2>
+          <a href="/metrics" target="_blank" rel="noopener noreferrer">Metrics
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 15 15 5M5 5h10v10"/></svg>
+          </a>
         </div>
-        <div class="snapshot-grid">
-          <div class="snapshot-item"><span>Backend Ready</span><strong id="readyValue">—</strong></div>
-          <div class="snapshot-item"><span>Inference Ready</span><strong id="inferenceReadyValue">—</strong></div>
-          <div class="snapshot-item"><span>Event Ready</span><strong id="eventReadyValue">—</strong></div>
-          <div class="snapshot-item"><span>Last Error</span><strong id="lastErrorValue">none</strong></div>
-          <div class="snapshot-item"><span>Frame Queue</span><strong id="frameQueueValue">—</strong></div>
-          <div class="snapshot-item"><span>Pose Queue</span><strong id="poseQueueValue">—</strong></div>
-          <div class="snapshot-item"><span>Inference In</span><strong id="inferenceInQueueValue">—</strong></div>
-          <div class="snapshot-item"><span>Inference Out</span><strong id="inferenceOutQueueValue">—</strong></div>
-        </div>
+        <dl class="readouts services">
+          <div><dt>Backend</dt><dd id="readyValue" class="status">—</dd></div>
+          <div><dt>Inference</dt><dd id="inferenceReadyValue" class="status">—</dd></div>
+          <div><dt>Events</dt><dd id="eventReadyValue" class="status">—</dd></div>
+        </dl>
+        <table aria-label="Pipeline queue depths and cumulative drops">
+          <thead><tr><th>Queue</th><th>Depth</th><th>Drops</th></tr></thead>
+          <tbody>
+            <tr><td>Frames</td><td id="frameQueueValue">—</td><td id="frameDrops">—</td></tr>
+            <tr><td>Poses</td><td id="poseQueueValue">—</td><td id="poseDrops">—</td></tr>
+            <tr><td>Inference in</td><td id="inferenceInQueueValue">—</td><td id="inputDrops">—</td></tr>
+            <tr><td>Inference out</td><td id="inferenceOutQueueValue">—</td><td id="outputDrops">—</td></tr>
+          </tbody>
+        </table>
+        <p id="lastErrorValue" role="alert"></p>
       </section>
-    </main>
-
-    <script src="./app.js"></script>
-  </body>
+    </div>
+    <dialog id="eventDetail" aria-labelledby="detailTitle">
+      <div class="panel-head">
+        <h2 id="detailTitle">Event review</h2>
+        <button id="closeDetail" type="button" aria-label="Close event review" autofocus>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+      <code id="detailId"></code>
+      <div class="detail-summary">
+        <div><small>Peak probability</small><strong id="detailPeak">—</strong></div>
+        <span id="detailState" class="pill status"></span>
+      </div>
+      <dl class="facts" id="detailFacts"></dl>
+      <p class="caution">Dismissal keeps the record. If the event is active, dismissal also closes it and starts the cooldown.</p>
+      <p id="detailFeedback" role="status"></p>
+      <div class="dialog-actions">
+        <button id="dismissEvent" type="button">Dismiss event</button>
+        <button id="confirmEvent" type="button" class="primary">Acknowledge</button>
+      </div>
+    </dialog>
+    <footer>PoseGuard <span>·</span> Research prototype <span>·</span> Review predictions before acting.</footer>
+  </main>
+</body>
 </html>

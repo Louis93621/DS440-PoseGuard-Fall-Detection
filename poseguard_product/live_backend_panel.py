@@ -1,208 +1,212 @@
-from __future__ import annotations
+"""Manual snapshots and event review for the local PoseGuard service."""
 
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
 import pandas as pd
 import streamlit as st
-
 from backend_client import BackendRequestError, PoseGuardBackendClient
+from console_ui import facts, notice, readouts, section, title
 
 
-def _fmt_ts_ms(ts_ms: Optional[int]) -> str:
-    if not ts_ms:
-        return "—"
-    return datetime.fromtimestamp(ts_ms / 1000.0).strftime("%Y-%m-%d %H:%M:%S")
-
-
-def _fmt_prob(value: Optional[float]) -> str:
-    if value is None:
-        return "—"
-    return f"{float(value):.3f}"
-
-
-def _status_chip(label: str, ok: bool) -> str:
-    bg = "#DDEEE7" if ok else "#F4DFD5"
-    fg = "#1D4338" if ok else "#7A5138"
+def probability(value):
     return (
-        f"<span style='display:inline-block;padding:0.28rem 0.58rem;border-radius:999px;"
-        f"background:{bg};color:{fg};font-size:0.8rem;font-weight:600;margin-right:0.35rem;'>{label}</span>"
+        f"{value:.1%}" if isinstance(value, (int, float)) and 0 <= value <= 1 else "—"
     )
 
 
-def render_backend_connection_controls() -> Dict[str, Any]:
-    st.sidebar.markdown("---")
-    st.sidebar.subheader("Live Backend")
-    base_url = st.sidebar.text_input(
-        "FastAPI base URL",
-        value=st.session_state.get("pg_backend_base_url", "http://127.0.0.1:8010"),
-        help="The Streamlit product UI reads status and confirmed events from this FastAPI backend.",
-    ).strip()
-    st.session_state["pg_backend_base_url"] = base_url
-
-    event_limit = st.sidebar.slider(
-        "Confirmed event limit",
-        min_value=10,
-        max_value=100,
-        value=int(st.session_state.get("pg_backend_event_limit", 25)),
-        step=5,
-    )
-    st.session_state["pg_backend_event_limit"] = event_limit
-
-    refresh_clicked = st.sidebar.button("Refresh backend", use_container_width=True)
-    show_raw = st.sidebar.toggle(
-        "Show raw backend JSON",
-        value=bool(st.session_state.get("pg_backend_show_raw", False)),
-        help="Useful during debugging or reviewer walkthroughs.",
-    )
-    st.session_state["pg_backend_show_raw"] = show_raw
-
-    return {
-        "base_url": base_url,
-        "event_limit": event_limit,
-        "refresh_clicked": refresh_clicked,
-        "show_raw": show_raw,
-    }
+def timestamp(value):
+    if not isinstance(value, (int, float)):
+        return "—"
+    return datetime.fromtimestamp(value / 1000).strftime("%b %d, %H:%M:%S")
 
 
-def _render_status_header(status: Dict[str, Any]) -> None:
-    latest_inference = status.get("latest_inference") or {}
-    event_manager = status.get("event_manager") or {}
-    camera = status.get("camera") or {}
-
-    ready = bool(status.get("ready"))
-    inference_ready = bool(status.get("inference_ready"))
-    event_ready = bool(status.get("event_ready"))
-    camera_connected = bool(camera.get("connected"))
-
-    chips = (
-        _status_chip("Backend Ready", ready)
-        + _status_chip("Inference Ready", inference_ready)
-        + _status_chip("Event Manager Ready", event_ready)
-        + _status_chip("Camera Connected", camera_connected)
-    )
-    st.markdown(chips, unsafe_allow_html=True)
-
-    prob = float(latest_inference.get("fall_probability", 0.0) or 0.0)
-    state = str(event_manager.get("state") or "NORMAL")
-    prediction = latest_inference.get("predicted_label_name", "—")
-
-    col1, col2, col3, col4 = st.columns(4)
-    col1.metric("Current state", state)
-    col2.metric("Fall probability", _fmt_prob(prob))
-    col3.metric("Prediction", str(prediction))
-    col4.metric("Camera", str(camera.get("camera_id") or "—"))
-    st.progress(min(max(prob, 0.0), 1.0), text=f"Fall probability {prob:.3f}")
+def private_snapshot(value):
+    if isinstance(value, dict):
+        return {
+            key: private_snapshot(item)
+            for key, item in value.items()
+            if not key.endswith(("_path", "_error")) and key != "keypoints"
+        }
+    if isinstance(value, list):
+        return [private_snapshot(item) for item in value]
+    return value
 
 
-def _render_operational_snapshot(status: Dict[str, Any]) -> None:
-    latest_inference = status.get("latest_inference") or {}
-    latest_event = status.get("latest_event") or {}
-    camera = status.get("camera") or {}
-    event_manager = status.get("event_manager") or {}
-
-    left, right = st.columns([1.1, 1.0], gap="large")
-    with left:
-        st.markdown("#### System and camera")
-        st.write(f"**Video source:** `{camera.get('video_path', '—')}`")
-        st.write(f"**Target FPS:** {camera.get('target_fps', '—')}")
-        st.write(f"**Frames emitted:** {camera.get('frames_emitted', '—')}")
-        st.write(f"**Frames skipped:** {camera.get('frames_skipped', '—')}")
-        st.write(f"**Last error:** {status.get('last_error') or 'none'}")
-
-    with right:
-        st.markdown("#### Inference and event state")
-        st.write(f"**Window index:** {latest_inference.get('window_index', '—')}")
-        st.write(f"**Threshold:** {latest_inference.get('threshold', '—')}")
-        st.write(f"**Current event:** {latest_event.get('event_id', '—')}")
-        st.write(f"**Cooldown active:** {bool(event_manager.get('in_cooldown'))}")
-        st.write(f"**Last confirmed event:** {event_manager.get('last_confirmed_event') or '—'}")
-
-
-def _render_events(client: PoseGuardBackendClient, events: List[Dict[str, Any]]) -> None:
-    st.markdown("#### Confirmed events")
+def render_events(client, events):
+    section("Confirmed events", f"{len(events)} recent")
     if not events:
-        st.info("No confirmed fall events have been persisted yet.")
+        st.caption("No confirmed events in the review queue.")
         return
-
-    header = st.columns([2.5, 1.2, 1.2, 1.4, 1.4, 1.0, 1.0])
-    header[0].markdown("**Event ID**")
-    header[1].markdown("**State**")
-    header[2].markdown("**ACK**")
-    header[3].markdown("**Peak Prob.**")
-    header[4].markdown("**Confirmed At**")
-    header[5].markdown("**Action**")
-    header[6].markdown("**Dismiss**")
-
-    for event in events:
-        event_id = str(event.get("event_id", "—"))
-        ack_status = str(event.get("ack_status", "PENDING"))
-        cols = st.columns([2.5, 1.2, 1.2, 1.4, 1.4, 1.0, 1.0])
-        cols[0].write(event_id)
-        cols[1].write(str(event.get("state", "—")))
-        cols[2].write(ack_status)
-        cols[3].write(_fmt_prob(event.get("peak_probability")))
-        cols[4].write(_fmt_ts_ms(event.get("confirmed_at_ts_ms")))
-
-        ack_disabled = ack_status.upper() == "ACKNOWLEDGED"
-        if cols[5].button("ACK", key=f"ack_{event_id}", disabled=ack_disabled, use_container_width=True):
-            try:
-                client.ack_event(event_id)
-                st.success(f"Acknowledged {event_id}")
-                st.rerun()
-            except BackendRequestError as exc:
-                st.error(str(exc))
-
-        if cols[6].button("Dismiss", key=f"dismiss_{event_id}", use_container_width=True):
-            try:
-                client.dismiss_event(event_id)
-                st.success(f"Dismissed {event_id}")
-                st.rerun()
-            except BackendRequestError as exc:
-                st.error(str(exc))
-
-
-def _render_events_table(events: List[Dict[str, Any]]) -> None:
-    if not events:
-        return
-    rows = []
-    for item in events:
-        rows.append(
-            {
-                "event_id": item.get("event_id"),
-                "state": item.get("state"),
-                "ack_status": item.get("ack_status"),
-                "peak_probability": round(float(item.get("peak_probability", 0.0)), 4),
-                "confirmed_at": _fmt_ts_ms(item.get("confirmed_at_ts_ms")),
-            }
-        )
-    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
-
-
-def render_live_backend_panel(base_url: str, event_limit: int = 25, show_raw: bool = False) -> None:
-    st.markdown("### Connected live backend")
-    st.caption("This product-facing Streamlit view reads system status and confirmed events from the FastAPI backend.")
-
-    client = PoseGuardBackendClient(base_url)
+    rows = [
+        {
+            "Event": event["event_id"],
+            "Confirmed": timestamp(event.get("confirmed_at_ts_ms")),
+            "Peak": probability(event.get("peak_probability")),
+            "Review": event.get("ack_status", "—").title(),
+        }
+        for event in events
+    ]
+    st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+    options = {item["event_id"]: item for item in events}
+    selected = st.selectbox("Review event", list(options))
+    current = options[selected].get("ack_status")
+    ack, dismiss = st.columns(2)
     try:
-        status = client.get_status()
-        events_payload = client.get_events(limit=event_limit)
-    except BackendRequestError as exc:
-        st.error(str(exc))
-        st.info("Start the FastAPI backend first, then verify the base URL matches the running server.")
-        return
+        if ack.button(
+            "Acknowledge",
+            type="primary",
+            disabled=current != "PENDING",
+            use_container_width=True,
+        ):
+            client.ack_event(selected)
+            st.rerun()
+        if dismiss.button(
+            "Dismiss", disabled=current == "DISMISSED", use_container_width=True
+        ):
+            client.dismiss_event(selected)
+            st.rerun()
+    except BackendRequestError:
+        notice("Update failed", "Refresh the snapshot and try again.", "warning")
 
-    events = list(events_payload.get("items") or [])
 
-    _render_status_header(status)
-    _render_operational_snapshot(status)
-    st.markdown("---")
-    _render_events(client, events)
-    st.markdown("#### Event table")
-    _render_events_table(events)
+def render_live_backend_panel():
+    banner = st.empty()
+    with st.container(key="analysis_layout"):
+        left, right = st.columns([1, 2.15], gap="medium")
+    with left, st.container(border=True, key="connection"):
+        section("Connection", "FastAPI")
+        raw = st.text_input(
+            "Backend URL", value="http://127.0.0.1:8010", key="pg_backend_base_url"
+        ).strip()
+        limit = st.slider("Recent events", 10, 100, 25, 5, key="pg_backend_event_limit")
+        st.button("Refresh snapshot", type="primary", use_container_width=True)
+        st.caption(
+            "Snapshots update on request. Open the reviewer to follow the stream continuously."
+        )
+        show_json = st.toggle("Show diagnostic JSON", key="pg_backend_show_raw")
+    with right, st.container(border=True, key="live_panel"):
+        try:
+            url = urlsplit(raw)
+            if (
+                url.scheme not in {"http", "https"}
+                or not url.hostname
+                or url.username
+                or url.query
+                or url.fragment
+            ):
+                raise ValueError
+            client = PoseGuardBackendClient(raw)
+            status = client.get_status()
+        except (BackendRequestError, ValueError):
+            with banner.container():
+                title("Live review", "Disconnected", "warning", [])
+            section("Connect to the reviewer")
+            notice(
+                "Backend unavailable",
+                "Check the address and start the local API. Then refresh this snapshot.",
+                "warning",
+            )
+            st.caption(
+                "From the project root, start a sample replay with the local model."
+            )
+            st.code(
+                "python poseguard_backend/main.py sample_data/Fall/Bed/B_D_0001.mp4 "
+                "--preserve-frames --baseline-bundle Output/baseline_bundle.joblib",
+                language="bash",
+                wrap_lines=True,
+            )
+            return
 
-    if show_raw:
-        with st.expander("Raw /api/v1/status JSON", expanded=False):
-            st.json(status)
-        with st.expander("Raw /api/v1/events JSON", expanded=False):
-            st.json(events_payload)
+        left.link_button(
+            "Open live reviewer ↗",
+            client.base_url + "/reviewer/",
+            use_container_width=True,
+        )
+        worker = status.get("inference_worker") or {}
+        manager = status.get("event_manager") or {}
+        camera = status.get("camera") or {}
+        result = status.get("latest_inference") or {}
+        ready = status.get("inference_ready")
+        with banner.container():
+            title(
+                "Live review",
+                "Connected",
+                "good",
+                [
+                    ("Runtime", worker.get("runtime", "Pose only")),
+                    ("Model version", worker.get("model_version")),
+                    ("SHA-256", (worker.get("model_sha256") or "—")[:10]),
+                ],
+            )
+        section("Pipeline snapshot", datetime.now().strftime("%H:%M:%S"))
+        st.html(
+            readouts(
+                [
+                    ("Pipeline", "Ready" if status.get("ready") else "Not ready"),
+                    (
+                        "Event state",
+                        manager.get("state", "—").title() if ready else "—",
+                    ),
+                    (
+                        "Fall probability",
+                        probability(result.get("fall_probability")) if ready else "—",
+                    ),
+                    (
+                        "Prediction",
+                        result.get("predicted_label_name") if ready else "—",
+                    ),
+                ],
+                "pg-strip",
+            )
+        )
+        if worker and not ready:
+            notice(
+                "Inference unavailable",
+                "Check the stream and refresh for a current prediction.",
+                "warning",
+            )
+        payload = {}
+        if status.get("event_ready"):
+            try:
+                payload = client.get_events(limit=limit)
+                render_events(client, payload.get("items") or [])
+            except BackendRequestError:
+                notice("Queue unavailable", "Refresh the snapshot to retry.", "warning")
+        else:
+            st.caption("The event manager is disabled for this stream.")
+        with st.expander("Pipeline details"):
+            facts(
+                [
+                    ("Camera", camera.get("camera_id")),
+                    (
+                        "Connection",
+                        "Connected" if camera.get("connected") else "Disconnected",
+                    ),
+                    ("Target FPS", camera.get("target_fps")),
+                    ("Frames emitted", camera.get("frames_emitted")),
+                    ("Frames skipped", camera.get("frames_skipped")),
+                    ("Window index", result.get("window_index")),
+                    ("Threshold", probability(worker.get("threshold"))),
+                    ("Current event", manager.get("current_event_id")),
+                    (
+                        "Cooldown",
+                        "Active" if manager.get("in_cooldown") else "Inactive",
+                    ),
+                    (
+                        "Last confirmed event",
+                        (manager.get("last_confirmed_event") or {}).get("event_id"),
+                    ),
+                    (
+                        "Worker error",
+                        "Check server logs"
+                        if status.get("last_error")
+                        else "None reported",
+                    ),
+                ]
+            )
+        if show_json:
+            st.caption("Source paths, raw error messages and keypoints are omitted.")
+            st.json(
+                private_snapshot({"status": status, "events": payload}), expanded=False
+            )
