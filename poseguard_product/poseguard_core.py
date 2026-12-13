@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 import warnings
 from pathlib import Path
-from typing import Dict, Iterable, List, Sequence, Tuple
+from typing import Dict, Iterable, List, Tuple
 
 import numpy as np
 import pandas as pd
@@ -78,74 +78,26 @@ def validate_long_format(df: pd.DataFrame) -> None:
         raise ValueError(f"Missing required columns: {sorted(missing)}")
 
 
-def split_frame_into_candidates(frame_df: pd.DataFrame) -> List[pd.DataFrame]:
-    """
-    Some frames contain multiple pose candidates concatenated in row order.
-    This function reconstructs per-frame candidate skeletons by starting a new candidate
-    whenever a keypoint repeats.
-    """
-    frame_df = frame_df.reset_index().rename(columns={"index": "row_order"})
-    candidates: List[pd.DataFrame] = []
-    current_rows: List[pd.Series] = []
+def candidate_ids(df: pd.DataFrame) -> List[int]:
+    """Start a new skeleton at each frame boundary or repeated keypoint."""
+    ids: List[int] = []
     seen: set[str] = set()
-
-    for _, row in frame_df.iterrows():
-        kp = normalize_keypoint_name(row["Keypoint"])
-        if kp in seen and current_rows:
-            candidates.append(pd.DataFrame(current_rows))
-            current_rows = []
-            seen = set()
-        row = row.copy()
-        row["Keypoint"] = kp
-        current_rows.append(row)
-        seen.add(kp)
-
-    if current_rows:
-        candidates.append(pd.DataFrame(current_rows))
-
-    cleaned: List[pd.DataFrame] = []
-    for cand in candidates:
-        cand = (
-            cand.sort_values(["Keypoint", "Confidence"], ascending=[True, False])
-            .drop_duplicates(subset=["Keypoint"], keep="first")
-            .reset_index(drop=True)
-        )
-        cleaned.append(cand)
-    return cleaned
-
-
-def candidate_score(candidate_df: pd.DataFrame) -> float:
-    if candidate_df.empty:
-        return -np.inf
-    mean_conf = float(candidate_df["Confidence"].mean())
-    present = float(candidate_df["Keypoint"].nunique())
-    torso = candidate_df[candidate_df["Keypoint"].isin(TORSO_KEYPOINTS)]
-    torso_conf = float(torso["Confidence"].mean()) if not torso.empty else 0.0
-    return mean_conf + 0.20 * torso_conf + 0.01 * present
-
-
-def candidate_to_frame_row(frame_id: int, candidate_df: pd.DataFrame) -> Dict[str, float]:
-    row: Dict[str, float] = {"Frame": int(frame_id)}
-    candidate_df = candidate_df.copy()
-    candidate_df["Keypoint"] = candidate_df["Keypoint"].map(normalize_keypoint_name)
-
-    for kp in KEYPOINTS:
-        slug = KEYPOINT_SLUG[kp]
-        match = candidate_df[candidate_df["Keypoint"] == kp]
-        if not match.empty:
-            row[f"{slug}_x"] = float(match["X"].iloc[0])
-            row[f"{slug}_y"] = float(match["Y"].iloc[0])
-            row[f"{slug}_conf"] = float(match["Confidence"].iloc[0])
-        else:
-            row[f"{slug}_x"] = np.nan
-            row[f"{slug}_y"] = np.nan
-            row[f"{slug}_conf"] = 0.0
-    return row
+    previous = None
+    candidate = -1
+    for frame, keypoint in zip(df["Frame"], df["Keypoint"]):
+        if frame != previous or keypoint in seen:
+            candidate += 1
+            seen.clear()
+            previous = frame
+        seen.add(keypoint)
+        ids.append(candidate)
+    return ids
 
 
 def long_pose_csv_to_wide_sequence(
     df: pd.DataFrame,
     collect_diag: bool = True,
+    interpolate: bool = True,
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
     """
     Convert a long-format pose CSV with columns:
@@ -156,50 +108,64 @@ def long_pose_csv_to_wide_sequence(
     validate_long_format(df)
     df = df[REQUIRED_COLUMNS].copy()
     df["Keypoint"] = df["Keypoint"].map(normalize_keypoint_name)
-    df["Frame"] = pd.to_numeric(df["Frame"], errors="coerce")
-    df["X"] = pd.to_numeric(df["X"], errors="coerce")
-    df["Y"] = pd.to_numeric(df["Y"], errors="coerce")
-    df["Confidence"] = pd.to_numeric(df["Confidence"], errors="coerce")
-    df = df.dropna(subset=["Frame", "Keypoint"])
-    df = df.sort_values(["Frame"]).reset_index(drop=True)
+    for column in ("Frame", "X", "Y", "Confidence"):
+        df[column] = pd.to_numeric(df[column], errors="coerce").replace([np.inf, -np.inf], np.nan)
+    df = df[df["Frame"].notna() & df["Keypoint"].isin(KEYPOINTS)].copy()
+    if df.empty or not df[["X", "Y"]].notna().all(axis=1).any():
+        raise ValueError("No valid frames found for recognized keypoints.")
+    if (df["Frame"] % 1 != 0).any():
+        raise ValueError("Frame IDs must be integers.")
+    df["Frame"] = df["Frame"].astype(int)
+    df["Confidence"] = df["Confidence"].fillna(0.0)
+    if not df["Confidence"].between(0, 1).all():
+        raise ValueError("Keypoint confidence must be in [0, 1].")
 
-    wide_rows: List[Dict[str, float]] = []
-    diagnostics: List[Dict[str, object]] = []
+    # Equal-frame row order determines which skeleton a joint belongs to.
+    df = df.sort_values("Frame", kind="stable").reset_index(drop=True)
+    df["candidate"] = candidate_ids(df)
+    df["torso"] = df["Confidence"].where(df["Keypoint"].isin(TORSO_KEYPOINTS))
 
-    for frame_id, frame_df in df.groupby("Frame", sort=True):
-        candidates = split_frame_into_candidates(frame_df)
-        if not candidates:
-            continue
+    # Score all candidates in one pass instead of constructing a separate
+    # DataFrame for every skeleton and filtering it once per joint.
+    scores = df.groupby("candidate", sort=False).agg(
+        Frame=("Frame", "first"),
+        best_mean_conf=("Confidence", "mean"),
+        best_unique_keypoints=("Keypoint", "size"),
+        torso=("torso", "mean"),
+    )
+    scores["best_candidate_score"] = (
+        scores["best_mean_conf"] + 0.20 * scores["torso"].fillna(0)
+        + 0.01 * scores["best_unique_keypoints"]
+    )
+    by_frame = scores.groupby("Frame", sort=False)
+    best = by_frame["best_candidate_score"].idxmax()
+    diag_df = pd.DataFrame()
+    if collect_diag:
+        scores["n_candidates"] = by_frame["Frame"].transform("size")
+        diag_df = scores.loc[best, [
+            "Frame", "n_candidates", "best_candidate_score", "best_mean_conf", "best_unique_keypoints"
+        ]].reset_index(drop=True)
 
-        scored = [(candidate_score(candidate), candidate) for candidate in candidates]
-        scored.sort(key=lambda item: item[0], reverse=True)
-        best_score, best_candidate = scored[0]
+    selected = df[df["candidate"].isin(best)]
+    values = {"X": "x", "Y": "y", "Confidence": "conf"}
+    wide_df = selected.pivot(index="Frame", columns="Keypoint", values=list(values))
+    order = [(field, kp) for kp in KEYPOINTS for field in values]
+    wide_df = wide_df.reindex(columns=pd.MultiIndex.from_tuples(order))
+    wide_df.columns = [f"{KEYPOINT_SLUG[kp]}_{values[field]}" for field, kp in order]
+    wide_df = wide_df.reset_index()
 
-        wide_rows.append(candidate_to_frame_row(int(frame_id), best_candidate))
-        if collect_diag:
-            diagnostics.append(
-                {
-                    "Frame": int(frame_id),
-                    "n_candidates": int(len(candidates)),
-                    "best_candidate_score": float(best_score),
-                    "best_mean_conf": float(best_candidate["Confidence"].mean()),
-                    "best_unique_keypoints": int(best_candidate["Keypoint"].nunique()),
-                }
-            )
-
-    if not wide_rows:
-        raise ValueError("No valid frames found after parsing candidates.")
-
-    wide_df = pd.DataFrame(wide_rows).sort_values("Frame").reset_index(drop=True)
-    diag_df = pd.DataFrame(diagnostics)
-
-    position_cols = [c for c in wide_df.columns if c.endswith("_x") or c.endswith("_y")]
     conf_cols = [c for c in wide_df.columns if c.endswith("_conf")]
-
-    wide_df[position_cols] = wide_df[position_cols].interpolate(limit_direction="both")
     wide_df[conf_cols] = wide_df[conf_cols].fillna(0.0)
-
+    if interpolate:
+        wide_df = interpolate_positions(wide_df)
     return wide_df, diag_df
+
+
+def interpolate_positions(wide_df: pd.DataFrame) -> pd.DataFrame:
+    out = wide_df.copy()
+    positions = [c for c in out.columns if c.endswith(("_x", "_y"))]
+    out[positions] = out[positions].interpolate(limit_direction="both")
+    return out
 
 
 def safe_row_nanmean(arr: np.ndarray) -> np.ndarray:
@@ -281,10 +247,17 @@ def build_frame_feature_table(wide_df: pd.DataFrame, conf_threshold: float = 0.2
     if not np.isfinite(scale) or scale <= 1e-6:
         scale = 1.0
 
-    centroid_x_n = (centroid_x - np.nanmedian(centroid_x)) / scale
-    centroid_y_n = (centroid_y - np.nanmedian(centroid_y)) / scale
-    hip_y_n = (hip_y - np.nanmedian(hip_y)) / scale
-    shoulder_y_n = (shoulder_y - np.nanmedian(shoulder_y)) / scale
+    def centered(series: np.ndarray) -> np.ndarray:
+        # Missing landmarks can span a complete window. Keep their NaNs until
+        # summarization without taking the median of an empty array.
+        if not np.isfinite(series).any():
+            return series
+        return (series - np.nanmedian(series)) / scale
+
+    centroid_x_n = centered(centroid_x)
+    centroid_y_n = centered(centroid_y)
+    hip_y_n = centered(hip_y)
+    shoulder_y_n = centered(shoulder_y)
     width_n = width / scale
     height_n = height / scale
     torso_len_n = torso_len / scale
@@ -385,6 +358,8 @@ def iter_sequence_windows(
     window: int,
     stride: int,
 ) -> Iterable[Tuple[int, int, pd.DataFrame]]:
+    if window < 1 or stride < 1:
+        raise ValueError("window and stride must be positive")
     n = len(frame_feats)
     if n == 0:
         return
@@ -402,8 +377,13 @@ def build_sequence_windows_from_csv(
     stride: int,
     conf_threshold: float = 0.20,
     collect_diag: bool = True,
+    window_local: bool = False,
 ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """
+    With window_local=True each feature vector uses only the corresponding
+    window. Whole-clip frame tables are still returned for visualization.
+    Legacy bundles default to whole-clip normalization.
+
     Returns:
         wide_df           frame-level keypoint table (one selected skeleton per frame)
         frame_feats       engineered frame-level features
@@ -411,14 +391,32 @@ def build_sequence_windows_from_csv(
         window_meta       metadata per sliding window
     """
     raw_df = pd.read_csv(csv_path, usecols=REQUIRED_COLUMNS, low_memory=False)
-    wide_df, diag_df = long_pose_csv_to_wide_sequence(raw_df, collect_diag=collect_diag)
+    raw_wide, _ = long_pose_csv_to_wide_sequence(raw_df, collect_diag=collect_diag, interpolate=False)
+    wide_df = interpolate_positions(raw_wide)
     frame_feats = build_frame_feature_table(wide_df, conf_threshold=conf_threshold)
+    window_features, window_meta = build_window_tables(
+        raw_wide if window_local else frame_feats,
+        window, stride, conf_threshold, window_local=window_local,
+    )
+    return wide_df, frame_feats, window_features, window_meta
 
+
+def build_window_tables(
+    rows: pd.DataFrame,
+    window: int,
+    stride: int,
+    conf_threshold: float,
+    *,
+    window_local: bool,
+) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """Slice raw, uninterpolated poses (local mode) or legacy frame features."""
     feature_rows: List[Dict[str, float]] = []
     meta_rows: List[Dict[str, int]] = []
 
     window_index = 0
-    for start, end, window_df in iter_sequence_windows(frame_feats, window=window, stride=stride):
+    for start, end, window_df in iter_sequence_windows(rows, window=window, stride=stride):
+        if window_local:
+            window_df = build_frame_feature_table(interpolate_positions(window_df), conf_threshold)
         feature_rows.append(extract_window_features(window_df))
         meta_rows.append(
             {
@@ -435,6 +433,4 @@ def build_sequence_windows_from_csv(
     if not feature_rows:
         raise ValueError("No usable windows were produced for this sequence.")
 
-    window_features = pd.DataFrame(feature_rows)
-    window_meta = pd.DataFrame(meta_rows)
-    return wide_df, frame_feats, window_features, window_meta
+    return pd.DataFrame(feature_rows), pd.DataFrame(meta_rows)

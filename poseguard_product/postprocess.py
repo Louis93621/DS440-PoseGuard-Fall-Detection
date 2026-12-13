@@ -21,6 +21,14 @@ class AlertConfig:
     cooldown_windows: int = 3
     probability_smoothing: int = 3
 
+    def __post_init__(self):
+        if not 0 <= self.window_threshold <= 1:
+            raise ValueError("window_threshold must be in [0, 1]")
+        if self.min_positive_run < 1 or self.probability_smoothing < 1:
+            raise ValueError("Run and smoothing lengths must be positive")
+        if self.merge_gap_windows < 0 or self.cooldown_windows < 0:
+            raise ValueError("Gap and cooldown lengths cannot be negative")
+
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
@@ -29,18 +37,17 @@ def _as_numpy(values: Sequence[float]) -> np.ndarray:
     arr = np.asarray(list(values), dtype=float)
     if arr.ndim != 1:
         raise ValueError("Window probabilities must be a 1D sequence.")
+    if not np.isfinite(arr).all() or ((arr < 0) | (arr > 1)).any():
+        raise ValueError("Probabilities must be finite values in [0, 1]")
     return arr
 
 
 def smooth_probabilities(probabilities: Sequence[float], kernel_size: int = 3) -> np.ndarray:
+    """Trailing mean. Never pad with zeros or use information from later windows."""
     probs = _as_numpy(probabilities)
-    if probs.size == 0:
-        return probs
-    kernel_size = max(1, int(kernel_size))
-    if kernel_size == 1 or probs.size == 1:
-        return probs.copy()
-    kernel = np.ones(kernel_size, dtype=float) / float(kernel_size)
-    return np.convolve(probs, kernel, mode="same")
+    if kernel_size < 1:
+        raise ValueError("kernel_size must be positive")
+    return pd.Series(probs).rolling(kernel_size, min_periods=1).mean().to_numpy()
 
 
 def find_positive_runs(binary_flags: Sequence[bool]) -> List[Tuple[int, int]]:
@@ -162,6 +169,8 @@ def postprocess_window_probabilities(
     config = config or AlertConfig()
     raw_probs = _as_numpy(window_probabilities)
 
+    if window_metadata is not None and len(window_metadata) != len(raw_probs):
+        raise ValueError("Expected a metadata row for each window")
     if raw_probs.size == 0:
         return {
             "summary": {
@@ -170,7 +179,7 @@ def postprocess_window_probabilities(
                 "max_window_probability": 0.0,
                 "mean_window_probability": 0.0,
                 "positive_window_ratio": 0.0,
-                "decision": "No Fall Detected",
+                "decision": "Insufficient windows",
                 "config": config.to_dict(),
             },
             "events": [],
@@ -189,13 +198,16 @@ def postprocess_window_probabilities(
 
     events = build_event_records(runs, raw_probs, smoothed_probs, window_metadata=window_metadata)
 
+    decision = "Fall Event Detected" if events else "No Fall Detected"
+    if len(raw_probs) < config.min_positive_run:
+        decision = "Insufficient windows"
     summary = {
         "alert": bool(len(events) > 0),
         "n_events": int(len(events)),
         "max_window_probability": float(np.max(raw_probs)),
         "mean_window_probability": float(np.mean(raw_probs)),
         "positive_window_ratio": float(np.mean(binary_flags)),
-        "decision": "Fall Event Detected" if events else "No Fall Detected",
+        "decision": decision,
         "config": config.to_dict(),
     }
 

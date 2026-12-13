@@ -1,0 +1,38 @@
+groups:
+  - name: poseguard-pipeline
+    rules:
+      - alert: PoseGuardTargetDown
+        expr: up{job="poseguard"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Cannot scrape PoseGuard on {{ $labels.instance }}"
+          description: "Check the process, listener and scrape route."
+      - alert: PoseGuardPipelineUnready
+        expr: poseguard_ready{job="poseguard"} == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Pipeline is unready on {{ $labels.instance }}"
+          description: "Check camera connectivity, worker status and whether poses are visible."
+      - alert: PoseGuardQueuePressure
+        expr: |
+          poseguard_queue_depth{job="poseguard"}
+          / poseguard_queue_capacity{job="poseguard"} > 0.8
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Queue {{ $labels.queue }} is filling on {{ $labels.instance }}"
+          description: "Compare frame-age and processing latency. Check whether replay is blocking intentionally."
+      - alert: PoseGuardMockDeliveryFailure
+        expr: |
+          increase(poseguard_errors_total{job="poseguard",stage="alerts"}[5m]) > 0
+          or increase(poseguard_queue_drops_total{job="poseguard",queue="alerts"}[5m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "A local notification failed on {{ $labels.instance }}"
+          description: "Check the mock notifier queue, local storage and write permissions."

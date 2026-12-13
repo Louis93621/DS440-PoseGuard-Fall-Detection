@@ -6,9 +6,7 @@ import threading
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Dict, Optional
-
-from camera_source import put_latest
+from typing import Any, Callable, Dict, Optional
 
 
 @dataclass
@@ -35,11 +33,13 @@ class AlertService:
         log_path: Optional[str | Path] = None,
         queue_size: int = 32,
         poll_timeout: float = 0.2,
+        on_sent: Optional[Callable[[str], None]] = None,
     ) -> None:
         self.log_path = str(Path(log_path).expanduser()) if log_path else None
         if self.log_path:
             Path(self.log_path).parent.mkdir(parents=True, exist_ok=True)
 
+        self._on_sent = on_sent
         self._queue: queue.Queue = queue.Queue(maxsize=queue_size)
         self._poll_timeout = float(poll_timeout)
         self._stop_event = threading.Event()
@@ -49,6 +49,7 @@ class AlertService:
         self._stats = {
             "alerts_enqueued": 0,
             "alerts_sent": 0,
+            "alerts_failed": 0,
             "queue_drops": 0,
             "last_alert_event_id": None,
             "last_alert_ts_ms": None,
@@ -88,19 +89,22 @@ class AlertService:
             event=dict(event_payload),
             transition=dict(transition_payload),
         )
-        was_full = self._queue.full()
-        put_latest(self._queue, envelope)
+        # Unlike video frames, pending alerts must not be silently evicted.
         with self._lock:
-            self._stats["alerts_enqueued"] += 1
-            if was_full:
+            try:
+                self._queue.put_nowait(envelope)
+            except queue.Full:
                 self._stats["queue_drops"] += 1
+                self._last_error = "Alert queue full, event remains unnotified"
+                return
+            self._stats["alerts_enqueued"] += 1
 
     def _set_error(self, message: Optional[str]) -> None:
         with self._lock:
             self._last_error = message
 
     def _run(self) -> None:
-        while not self._stop_event.is_set():
+        while not self._stop_event.is_set() or not self._queue.empty():
             try:
                 envelope: AlertEnvelope = self._queue.get(timeout=self._poll_timeout)
             except queue.Empty:
@@ -127,10 +131,16 @@ class AlertService:
                     with open(self.log_path, "a", encoding="utf-8") as f:
                         f.write(json.dumps(payload, ensure_ascii=False) + "\n")
 
+                if self._on_sent is not None:
+                    self._on_sent(event_id)
                 with self._lock:
                     self._stats["alerts_sent"] += 1
                     self._stats["last_alert_event_id"] = event_id
                     self._stats["last_alert_ts_ms"] = payload["ts_ms"]
                 self._set_error(None)
             except Exception as exc:  # pragma: no cover
+                with self._lock:
+                    self._stats["alerts_failed"] += 1
                 self._set_error(str(exc))
+            finally:
+                self._queue.task_done()

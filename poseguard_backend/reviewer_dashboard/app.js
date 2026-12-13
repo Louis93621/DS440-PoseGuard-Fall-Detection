@@ -1,48 +1,47 @@
+'use strict';
+
+const byId = id => document.getElementById(id);
+const missing = '—';
+const publicLabel = value => typeof value === 'string' && /^[\w. +:-]{1,96}$/.test(value) ? value : missing;
 const state = {
-  snapshot: null,
-  latestPose: null,
-  latestInference: null,
-  latestEvent: null,
-  events: [],
-  probabilityHistory: [],
-  ws: null,
-  reconnectTimer: null,
+  snapshot: {}, model: {}, history: [], events: [], pending: new Set(),
+  centered: true, cursor: null, keyboard: false, detail: null,
+  chartActive: false, statusRequest: 0,
+  skew: 0, lastContact: null, lastSocket: null, connected: false, requestId: 0,
+};
+const now = () => Date.now() + state.skew;
+const valid = Number.isFinite;
+const probability = value => valid(value) && value >= 0 && value <= 1;
+const percent = value => probability(value) ? (100 * value).toFixed(1) + '%' : missing;
+const count = value => valid(value) ? value.toLocaleString() : missing;
+const age = timestamp => valid(timestamp) ? Math.max(0, now() - timestamp) : null;
+const since = ms => ms == null ? missing : ms < 1000 ? '<1 s' :
+  ms < 60000 ? Math.floor(ms / 1000) + ' s' : Math.floor(ms / 60000) + ' min';
+const text = (id, value, tone = '') => {
+  const element = byId(id);
+  const label = String(value ?? missing);
+  if (element.textContent !== label) element.textContent = label;
+  if (element.dataset.tone !== tone) element.dataset.tone = tone;
 };
 
-const elements = {
-  connectionBadge: document.getElementById('connectionBadge'),
-  cameraIdPill: document.getElementById('cameraIdPill'),
-  frameIdPill: document.getElementById('frameIdPill'),
-  pipelineReadyPill: document.getElementById('pipelineReadyPill'),
-  skeletonCanvas: document.getElementById('skeletonCanvas'),
-  canvasEmpty: document.getElementById('canvasEmpty'),
-  poseConfValue: document.getElementById('poseConfValue'),
-  poseDetectedValue: document.getElementById('poseDetectedValue'),
-  poseFpsValue: document.getElementById('poseFpsValue'),
-  videoPathValue: document.getElementById('videoPathValue'),
-  eventStateBadge: document.getElementById('eventStateBadge'),
-  probabilityValue: document.getElementById('probabilityValue'),
-  probabilityBar: document.getElementById('probabilityBar'),
-  thresholdMarker: document.getElementById('thresholdMarker'),
-  thresholdLabel: document.getElementById('thresholdLabel'),
-  windowLabel: document.getElementById('windowLabel'),
-  probabilityCanvas: document.getElementById('probabilityCanvas'),
-  predictionLabel: document.getElementById('predictionLabel'),
-  eventPeakValue: document.getElementById('eventPeakValue'),
-  currentEventValue: document.getElementById('currentEventValue'),
-  cooldownValue: document.getElementById('cooldownValue'),
-  readyValue: document.getElementById('readyValue'),
-  inferenceReadyValue: document.getElementById('inferenceReadyValue'),
-  eventReadyValue: document.getElementById('eventReadyValue'),
-  lastErrorValue: document.getElementById('lastErrorValue'),
-  frameQueueValue: document.getElementById('frameQueueValue'),
-  poseQueueValue: document.getElementById('poseQueueValue'),
-  inferenceInQueueValue: document.getElementById('inferenceInQueueValue'),
-  inferenceOutQueueValue: document.getElementById('inferenceOutQueueValue'),
-  eventsTableBody: document.getElementById('eventsTableBody'),
-  eventsEmpty: document.getElementById('eventsEmpty'),
-  refreshEventsBtn: document.getElementById('refreshEventsBtn'),
-};
+function latency(id, value) {
+  const label = !valid(value) ? missing : value > 0 && value < .01 ? '<0.01' :
+    Number(value.toFixed(value < 1 ? 2 : 1)).toString();
+  const target = byId(id);
+  if (target.dataset.value === label) return;
+  target.dataset.value = label;
+  target.textContent = label;
+  if (valid(value)) {
+    const unit = document.createElement('small');
+    unit.textContent = 'ms';
+    target.append(unit);
+  }
+}
+
+function shortId(id) {
+  return typeof id !== 'string' || !id ? missing :
+    id.length > 16 ? id.slice(0, 6) + '…' + id.slice(-7) : id;
+}
 
 const EDGES = [
   ['nose', 'left_eye'], ['nose', 'right_eye'], ['left_eye', 'left_ear'], ['right_eye', 'right_ear'],
@@ -52,375 +51,698 @@ const EDGES = [
   ['left_knee', 'left_ankle'], ['right_hip', 'right_knee'], ['right_knee', 'right_ankle'],
 ];
 
-function wsUrl() {
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${protocol}//${window.location.host}/ws/status`;
-}
-
-function formatTime(tsMs) {
-  if (!tsMs) return '—';
-  return new Date(tsMs).toLocaleTimeString();
-}
-
-function formatProbability(value) {
-  if (value === null || value === undefined || Number.isNaN(Number(value))) return '—';
-  return Number(value).toFixed(3);
-}
-
-function shortEventId(id) {
-  if (!id) return '—';
-  return id.length > 18 ? `${id.slice(0, 18)}…` : id;
-}
-
-function setBadge(el, text, cls) {
-  el.textContent = text;
-  el.className = cls;
-}
-
-function setStateBadge(stateName) {
-  const normalized = (stateName || 'NORMAL').toUpperCase();
-  const cls = normalized === 'CONFIRMED'
-    ? 'state-badge state-confirmed'
-    : normalized === 'VERIFYING'
-      ? 'state-badge state-verifying'
-      : normalized === 'SUSPECTED'
-        ? 'state-badge state-suspected'
-        : 'state-badge state-normal';
-  elements.eventStateBadge.className = cls;
-  elements.eventStateBadge.textContent = normalized;
-}
-
-function resizeCanvas(canvas) {
-  const rect = canvas.getBoundingClientRect();
-  const dpr = window.devicePixelRatio || 1;
-  const width = Math.max(1, Math.round(rect.width));
-  const height = Math.max(1, Math.round(rect.height));
-  if (canvas.width !== width * dpr || canvas.height !== height * dpr) {
-    canvas.width = width * dpr;
-    canvas.height = height * dpr;
+function canvasContext(id) {
+  const canvas = byId(id);
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  const scale = window.devicePixelRatio || 1;
+  const w = Math.round(width * scale), h = Math.round(height * scale);
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
   }
   const ctx = canvas.getContext('2d');
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  return { ctx, width, height };
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  return {ctx, width, height};
 }
 
-function drawSkeleton() {
-  const { ctx, width, height } = resizeCanvas(elements.skeletonCanvas);
-  ctx.clearRect(0, 0, width, height);
+const traces = [];
+let traceEnabled = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+byId('trailButton').setAttribute('aria-pressed', String(traceEnabled));
+byId('trailButton').addEventListener('click', () => {
+  traces.length = 0;
+  traceEnabled = !traceEnabled;
+  byId('trailButton').setAttribute('aria-pressed', String(traceEnabled));
+  renderPose();
+});
 
-  const pose = state.latestPose;
-  if (!pose || !Array.isArray(pose.keypoints) || pose.keypoints.length === 0) {
-    elements.canvasEmpty.style.display = 'grid';
-    return;
-  }
-  elements.canvasEmpty.style.display = 'none';
-
-  const poseWidth = Number(pose.frame_width) || null;
-  const poseHeight = Number(pose.frame_height) || null;
+function drawPose(pose, stale) {
+  const {ctx, width, height} = canvasContext('skeletonCanvas');
   const points = new Map();
-  pose.keypoints.forEach((kp) => points.set(kp.name, kp));
-
-  const pad = 18;
-  const effectiveWidth = width - pad * 2;
-  const effectiveHeight = height - pad * 2;
-
-  const toCanvas = (kp) => {
-    const x = Number(kp.x);
-    const y = Number(kp.y);
-    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
-    if (poseWidth && poseHeight) {
-      return {
-        x: pad + (x / poseWidth) * effectiveWidth,
-        y: pad + (y / poseHeight) * effectiveHeight,
-      };
+  if (!stale && pose?.detected !== false && Array.isArray(pose?.keypoints)) {
+    const sourceW = pose.frame_width || width, sourceH = pose.frame_height || height;
+    const visible = pose.keypoints.filter(kp =>
+      valid(kp?.x) && valid(kp.y) && valid(kp.conf) && kp.conf >= .2);
+    let midX = sourceW / 2, midY = sourceH / 2;
+    let scale = Math.min((width - 24) / sourceW, (height - 32) / sourceH);
+    if (state.centered && visible.length >= 4) {
+      const xs = visible.map(p => p.x), ys = visible.map(p => p.y);
+      midX = (Math.max(...xs) + Math.min(...xs)) / 2;
+      midY = (Math.max(...ys) + Math.min(...ys)) / 2;
+      scale = Math.min(4 * scale, (width - 74) / Math.max(1, Math.max(...xs) - Math.min(...xs)),
+                       (height - 64) / Math.max(1, Math.max(...ys) - Math.min(...ys)));
     }
-    return { x, y };
-  };
-
-  ctx.lineWidth = 2.5;
-  ctx.strokeStyle = '#375d66';
-  EDGES.forEach(([a, b]) => {
-    const kpA = points.get(a);
-    const kpB = points.get(b);
-    if (!kpA || !kpB) return;
-    if ((kpA.conf ?? 0) < 0.2 || (kpB.conf ?? 0) < 0.2) return;
-    const pA = toCanvas(kpA);
-    const pB = toCanvas(kpB);
-    if (!pA || !pB) return;
-    ctx.beginPath();
-    ctx.moveTo(pA.x, pA.y);
-    ctx.lineTo(pB.x, pB.y);
-    ctx.stroke();
-  });
-
-  pose.keypoints.forEach((kp) => {
-    if ((kp.conf ?? 0) < 0.2) return;
-    const p = toCanvas(kp);
-    if (!p) return;
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, 4.2, 0, Math.PI * 2);
-    ctx.fillStyle = '#8f4a43';
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, 2.2, 0, Math.PI * 2);
-    ctx.fillStyle = '#fff';
-    ctx.fill();
-  });
-}
-
-function drawProbabilitySparkline() {
-  const { ctx, width, height } = resizeCanvas(elements.probabilityCanvas);
-  ctx.clearRect(0, 0, width, height);
-
-  const values = state.probabilityHistory;
-  if (!values.length) {
-    ctx.fillStyle = '#6d665e';
-    ctx.font = '14px Inter, sans-serif';
-    ctx.fillText('Waiting for inference windows…', 18, height / 2);
+    for (const kp of visible) {
+      points.set(kp.name, [width / 2 + (kp.x - midX) * scale, height / 2 + (kp.y - midY) * scale]);
+    }
+  }
+  byId('canvasEmpty').hidden = points.size > 0;
+  if (!points.size) {
+    traces.length = 0;
+    text('canvasEmpty', stale ? 'Pose stream stale' : !pose ? 'Waiting for pose frames…' :
+      pose.detected ? 'No reliable keypoints' : 'No person detected');
     return;
   }
-
-  const padX = 14;
-  const padY = 14;
-  const chartWidth = width - padX * 2;
-  const chartHeight = height - padY * 2;
-
-  ctx.strokeStyle = 'rgba(23,21,19,0.12)';
-  ctx.lineWidth = 1;
-  [0.25, 0.5, 0.75].forEach((level) => {
-    const y = padY + chartHeight - chartHeight * level;
-    ctx.beginPath();
-    ctx.moveTo(padX, y);
-    ctx.lineTo(width - padX, y);
-    ctx.stroke();
-  });
-
-  const threshold = Number(state.snapshot?.latest_inference?.threshold ?? state.latestInference?.threshold ?? 0.5);
-  const thresholdY = padY + chartHeight - chartHeight * threshold;
-  ctx.strokeStyle = 'rgba(23,21,19,0.55)';
-  ctx.setLineDash([6, 6]);
-  ctx.beginPath();
-  ctx.moveTo(padX, thresholdY);
-  ctx.lineTo(width - padX, thresholdY);
-  ctx.stroke();
-  ctx.setLineDash([]);
-
-  ctx.beginPath();
-  values.forEach((value, index) => {
-    const x = padX + (index / Math.max(1, values.length - 1)) * chartWidth;
-    const y = padY + chartHeight - chartHeight * Math.max(0, Math.min(1, value));
-    if (index === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  });
-  ctx.lineWidth = 2.5;
-  ctx.strokeStyle = '#375d66';
-  ctx.stroke();
-
-  const last = values[values.length - 1];
-  const x = padX + chartWidth;
-  const y = padY + chartHeight - chartHeight * Math.max(0, Math.min(1, last));
-  ctx.beginPath();
-  ctx.arc(x, y, 4, 0, Math.PI * 2);
-  ctx.fillStyle = '#8f4a43';
-  ctx.fill();
-}
-
-function pushProbability(probability) {
-  const value = Number(probability);
-  if (!Number.isFinite(value)) return;
-  const history = state.probabilityHistory;
-  const last = history[history.length - 1];
-  if (last !== undefined && Math.abs(last - value) < 1e-9) return;
-  history.push(value);
-  while (history.length > 80) history.shift();
-}
-
-function renderStatus() {
-  const snapshot = state.snapshot || {};
-  const latestPose = state.latestPose;
-  const latestInference = state.latestInference;
-  const latestEvent = state.latestEvent;
-  const eventManager = snapshot.event_manager || {};
-  const eventState = eventManager.state || latestEvent?.state || 'NORMAL';
-  const threshold = Number(latestInference?.threshold ?? snapshot.latest_inference?.threshold ?? 0.5);
-  const probability = Number(latestInference?.fall_probability ?? 0);
-
-  setStateBadge(eventState);
-  elements.probabilityValue.textContent = formatProbability(probability);
-  elements.probabilityBar.style.width = `${Math.max(0, Math.min(100, probability * 100))}%`;
-  elements.thresholdMarker.style.left = `${Math.max(0, Math.min(100, threshold * 100))}%`;
-  elements.thresholdLabel.textContent = `threshold ${threshold.toFixed(2)}`;
-  elements.windowLabel.textContent = latestInference ? `window ${latestInference.window_index}` : 'window —';
-  elements.predictionLabel.textContent = latestInference?.predicted_label_name || '—';
-  elements.eventPeakValue.textContent = latestEvent ? formatProbability(latestEvent.peak_probability) : '—';
-  elements.currentEventValue.textContent = latestEvent?.event_id || eventManager.current_event_id || '—';
-
-  const cooldownUntil = Number(eventManager.cooldown_until_ms || 0);
-  if (cooldownUntil > Date.now()) {
-    const remaining = Math.max(0, Math.ceil((cooldownUntil - Date.now()) / 1000));
-    elements.cooldownValue.textContent = `${remaining}s remaining`;
-  } else {
-    elements.cooldownValue.textContent = 'inactive';
+  // Retain only screen-space samples for the current view. Replays, dropped
+  // frames and a change of projection must never connect unrelated motion.
+  const previous = traces.at(-1);
+  if (previous && (
+    previous.camera !== pose.camera_id || previous.person !== pose.person_id ||
+    previous.pass !== pose.replay_id || previous.width !== width || previous.height !== height ||
+    previous.frame > pose.frame_id || previous.frame + 1 < pose.frame_id
+  )) traces.length = 0;
+  if (traceEnabled && traces.at(-1)?.frame !== pose.frame_id) {
+    traces.push({points, width, height, camera: pose.camera_id, person: pose.person_id,
+      frame: pose.frame_id, pass: pose.replay_id, time: performance.now()});
+    if (traces.length > 18) traces.shift();
   }
+  while (traces.length && performance.now() - traces[0].time > 580) traces.shift();
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const name of ['left_wrist', 'right_wrist', 'left_ankle', 'right_ankle', 'nose']) {
+    for (let i = 1; i < traces.length; i++) {
+      const start = traces[i - 1].points.get(name), end = traces[i].points.get(name);
+      if (!start || !end || Math.hypot(start[0] - end[0], start[1] - end[1]) > height / 4) continue;
+      ctx.beginPath();
+      ctx.moveTo(...start);
+      ctx.lineTo(...end);
+      ctx.lineWidth = .6 + 2.4 * i / traces.length;
+      ctx.strokeStyle = name.endsWith('ankle') ? '#aa79ff' : '#7adaff';
+      ctx.globalAlpha = .7 * i / traces.length;
+      ctx.stroke();
+    }
+  }
+  ctx.globalAlpha = 1;
+  const spectrum = ctx.createLinearGradient(0, 28, 0, height - 30);
+  spectrum.addColorStop(0, '#90efff');
+  spectrum.addColorStop(.48, '#6dbaff');
+  spectrum.addColorStop(1, '#bf8bff');
+  ctx.beginPath();
+  for (const [a, b] of EDGES) {
+    if (!points.has(a) || !points.has(b)) continue;
+    ctx.moveTo(...points.get(a));
+    ctx.lineTo(...points.get(b));
+  }
+  // Use a single blur pass for the full skeleton, independent of joint count.
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = spectrum;
+  ctx.shadowColor = '#618dff';
+  ctx.shadowBlur = 5;
+  ctx.globalAlpha = .33;
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+  ctx.globalAlpha = 1;
+  ctx.lineWidth = 3.2;
+  ctx.stroke();
+  for (const [name, [x, y]] of points) {
+    const small = name.includes('eye') || name.includes('ear');
+    const radius = small ? 2.2 : 4;
+    ctx.fillStyle = spectrum;
+    ctx.globalAlpha = .19;
+    ctx.beginPath();
+    ctx.arc(x, y, radius * 2.35, 0, 2 * Math.PI);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.beginPath();
+    ctx.arc(x, y, radius + 1.4, 0, 2 * Math.PI);
+    ctx.fillStyle = '#0f1b4e';
+    ctx.fill();
+    ctx.strokeStyle = spectrum;
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.fillStyle = '#f6fcff';
+    ctx.beginPath();
+    ctx.arc(x, y, radius - .6, 0, 2 * Math.PI);
+    ctx.fill();
+  }
+  ctx.restore();
+}
 
-  elements.cameraIdPill.textContent = `camera ${latestPose?.camera_id || snapshot.camera?.camera_id || '—'}`;
-  elements.frameIdPill.textContent = `frame ${latestPose?.frame_id ?? '—'}`;
-  elements.pipelineReadyPill.textContent = snapshot.ready ? 'pipeline ready' : 'pipeline warming';
-  elements.pipelineReadyPill.className = snapshot.ready ? 'chip badge-ok' : 'chip badge-muted';
+// Each window is an observation, including consecutive windows with the same score.
+function recordWindow(result) {
+  if (!probability(result?.fall_probability)) return;
+  const last = state.history.at(-1);
+  const {ts_ms, camera_id, replay_id, segment_id, window_index, fall_probability} = result;
+  if (last && (last.segment_id !== segment_id || last.camera_id !== camera_id || last.replay_id !== replay_id)) {
+    state.history = [];
+    state.cursor = null;
+  } else if (last && (ts_ms < last.ts_ms || (window_index === last.window_index && ts_ms === last.ts_ms))) {
+    return;
+  }
+  state.history.push({ts_ms, camera_id, replay_id, segment_id, window_index, fall_probability});
+  if (state.history.length > 80) state.history.shift();
+}
 
-  elements.poseConfValue.textContent = latestPose ? formatProbability(latestPose.pose_conf) : '—';
-  elements.poseDetectedValue.textContent = latestPose?.detected ? 'yes' : latestPose ? 'no' : '—';
-  elements.poseFpsValue.textContent = latestPose?.source_fps ? `${Number(latestPose.source_fps).toFixed(1)} fps` : '—';
-  elements.videoPathValue.textContent = latestPose?.video_path || snapshot.camera?.video_path || '—';
+function visibleWindows() {
+  return state.chartActive ? state.history.slice(-Number(byId('historyLimit').value)) : [];
+}
 
-  elements.readyValue.textContent = snapshot.ready ? 'true' : 'false';
-  elements.inferenceReadyValue.textContent = snapshot.inference_ready ? 'true' : 'false';
-  elements.eventReadyValue.textContent = snapshot.event_ready ? 'true' : 'false';
-  elements.lastErrorValue.textContent = snapshot.last_error || 'none';
-  elements.frameQueueValue.textContent = String(snapshot.frame_queue_size ?? '—');
-  elements.poseQueueValue.textContent = String(snapshot.pose_queue_size ?? '—');
-  elements.inferenceInQueueValue.textContent = String(snapshot.inference_input_queue_size ?? '—');
-  elements.inferenceOutQueueValue.textContent = String(snapshot.inference_output_queue_size ?? '—');
+function drawChart(threshold) {
+  const {ctx, width, height} = canvasContext('probabilityCanvas');
+  const values = visibleWindows();
+  byId('chartEmpty').hidden = values.length > 0;
+  text('historyLabel', values.length ? values.length + (values.length === 1 ? ' window' : ' windows') : 'Recent windows');
+  text('thresholdLabel', 'Threshold ' + percent(threshold));
+  const tip = byId('chartTip');
+  // Selection belongs to a particular observation, even as the live series moves.
+  const index = values.indexOf(state.cursor);
+  tip.hidden = index < 0;
+  if (index < 0) {
+    state.cursor = null;
+    state.keyboard = false;
+    text('chartSelection', '');
+  }
+  if (!values.length) return;
+  const style = getComputedStyle(document.documentElement);
+  const color = key => style.getPropertyValue(key).trim();
+  const line = color('--line');
+  const spectrum = ctx.createLinearGradient(40, 0, width, 0);
+  spectrum.addColorStop(0, color('--accent'));
+  spectrum.addColorStop(1, line);
+  const left = 43, right = width - 8;
+  const x = i => values.length === 1 ? right : left + (right - left) * i / (values.length - 1);
+  const y = v => 10 + (height - 20) * (1 - v);
+  ctx.font = '11px "Plex Mono", monospace';
+  ctx.fillStyle = color('--muted');
+  ctx.textBaseline = 'middle';
+  ctx.strokeStyle = color('--stroke');
+  ctx.lineWidth = 1;
+  for (const level of [0, .25, .5, .75, 1]) {
+    ctx.fillText(100 * level + '%', 0, y(level));
+    ctx.beginPath();
+    ctx.moveTo(left, y(level));
+    ctx.lineTo(right, y(level));
+    ctx.stroke();
+  }
+  const gradient = ctx.createLinearGradient(0, 0, 0, height);
+  gradient.addColorStop(0, '#8664ff42');
+  gradient.addColorStop(1, '#6386ff03');
+  ctx.beginPath();
+  values.forEach((v, i) => ctx.lineTo(x(i), y(v.fall_probability)));
+  ctx.lineWidth = 2.4;
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = spectrum;
+  ctx.stroke();
+  ctx.lineTo(right, y(0));
+  ctx.lineTo(x(0), y(0));
+  ctx.closePath();
+  ctx.fillStyle = gradient;
+  ctx.fill();
+  if (probability(threshold)) {
+    ctx.beginPath();
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = color('--threshold');
+    ctx.lineWidth = 1.5;
+    ctx.moveTo(left, y(threshold));
+    ctx.lineTo(right, y(threshold));
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  if (index >= 0) {
+    const selected = values[index];
+    ctx.strokeStyle = color('--muted');
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x(index), 10);
+    ctx.lineTo(x(index), height - 10);
+    ctx.stroke();
+    const label = 'Window ' + count(selected.window_index) + ' · ' + percent(selected.fall_probability);
+    text('chartTip', label);
+    text('chartSelection', state.keyboard ? label : '');
+    tip.style.left = Math.max(0, Math.min(width - tip.offsetWidth, x(index) - tip.offsetWidth / 2)) + 'px';
+    tip.style.top = (selected.fall_probability > .5 ? height - 38 : 5) + 'px';
+  }
+  for (let i = 0; i < values.length; i++) {
+    const focus = i === index || i === values.length - 1;
+    if (!focus && values.length > 14) continue;
+    ctx.beginPath();
+    ctx.arc(x(i), y(values[i].fall_probability), focus ? 4.7 : 3, 0, 2 * Math.PI);
+    ctx.fillStyle = line;
+    ctx.strokeStyle = color('--paper');
+    ctx.lineWidth = 1.5;
+    ctx.fill();
+    ctx.stroke();
+  }
+}
+
+function setCursor(observation = null, keyboard = false) {
+  state.cursor = observation;
+  state.keyboard = keyboard;
+  drawChart(state.snapshot.latest_inference?.threshold ?? state.model.threshold);
+}
+
+const chart = byId('probabilityCanvas');
+byId('historyLimit').addEventListener('change', () => setCursor());
+chart.addEventListener('pointermove', event => {
+  if (state.keyboard) return;
+  const values = visibleWindows();
+  const fraction = Math.max(0, Math.min(1, (event.offsetX - 43) / Math.max(1, chart.clientWidth - 51)));
+  setCursor(values[Math.round(fraction * (values.length - 1))]);
+});
+chart.addEventListener('pointerleave', () => { if (!state.keyboard) setCursor(); });
+chart.addEventListener('blur', () => setCursor());
+chart.addEventListener('keydown', event => {
+  if (event.key === 'Escape') return setCursor();
+  if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
+  const values = visibleWindows();
+  if (!values.length) return;
+  event.preventDefault();
+  const last = values.length - 1;
+  const index = state.cursor ? values.indexOf(state.cursor) : last;
+  const target = event.key === 'Home' ? 0 : event.key === 'End' ? last :
+    index + (event.key === 'ArrowRight' ? 1 : -1);
+  setCursor(values[Math.max(0, Math.min(last, target))], true);
+});
+
+function depth(id, size, capacity) {
+  const el = byId(id);
+  const measured = valid(size) && capacity > 0;
+  text(id, measured ? count(size) + ' / ' + count(capacity) : count(size),
+       measured && size / capacity >= .8 ? 'warn' : '');
+  el.classList.toggle('meter', measured);
+  if (measured) el.style.setProperty('--load', (100 * Math.min(1, size / capacity)) + '%');
+}
+
+function renderHealth(s, expired, poseOnly) {
+  const w = s.inference_worker ?? {};
+  const model = state.model;
+  text('runtimeValue', poseOnly ? 'Pose only' : publicLabel(w.runtime ?? model.runtime));
+  text('modelVersion', poseOnly ? missing : publicLabel(w.model_version ?? model.model_version));
+  const sha = w.model_sha256 ?? model.model_sha256;
+  text('modelSha', !poseOnly && /^[a-f\d]{8,64}$/i.test(sha) ? sha.slice(0, 10) : missing);
+  const status = (id, ready, off = false) => {
+    if (expired || ready == null) text(id, missing);
+    else if (off) text(id, 'Off');
+    else text(id, ready ? 'Ready' : 'Not ready', ready ? 'good' : 'warn');
+  };
+  status('readyValue', s.ready);
+  status('inferenceReadyValue', s.inference_ready, poseOnly);
+  status('eventReadyValue', s.event_ready);
+  const drops = [s.camera?.queue_drops, s.pose_worker?.queue_drops, s.inference_input_drops, w.queue_drops];
+  ['frameDrops', 'poseDrops', 'inputDrops', 'outputDrops'].forEach((id, i) =>
+    text(id, count(drops[i]), drops[i] > 0 ? 'warn' : ''));
+  const total = drops.some(valid) ? drops.filter(valid).reduce((a, b) => a + b, 0) : null;
+  text('queueDrops', count(total), total > 0 ? 'warn' : '');
+  const caps = s.queue_capacities ?? {};
+  depth('frameQueueValue', s.frame_queue_size, caps.frames);
+  depth('poseQueueValue', s.pose_queue_size, caps.poses);
+  depth('inferenceInQueueValue', s.inference_input_queue_size, caps.inference_input);
+  depth('inferenceOutQueueValue', s.inference_output_queue_size, caps.inference_output);
+  text('predictionCount', count(w.predictions_emitted));
+  text('errorCount', count(w.errors_total), w.errors_total > 0 ? 'bad' : '');
+  latency('modelLatency', state.chartActive ? w.last_model_ms : null);
+  latency('featureLatency', state.chartActive ? w.last_feature_ms : null);
+  latency('frameAge', state.chartActive ? w.last_frame_age_ms : null);
+  // Worker exception strings and source locations can contain private file paths.
+  const failed = [s, s.camera, s.pose_worker, w, s.alert_service].some(worker => worker?.last_error);
+  text('lastErrorValue', failed ? 'A worker reported an error. Check the backend logs.' : '', 'bad');
+}
+
+// Pose frames can arrive much faster than model windows or health snapshots.
+// Coalesce paints and keep the chart out of the high-frequency update path.
+let posePaint = null;
+function renderPose() {
+  posePaint = null;
+  const s = state.snapshot;
+  const pose = s.latest_pose;
+  const poseAge = age(s.last_pose_received_at_ms ?? pose?.ts_ms);
+  const stalePose = state.lastContact != null && Date.now() - state.lastContact > 6500 || poseAge > 5000;
+  const camera = publicLabel(pose?.camera_id ?? s.camera?.camera_id);
+  text('cameraIdPill', camera);
+  text('sourceType', Number.isInteger(s.camera?.device_index) ? 'Local camera' :
+    s.camera?.preserve_frames != null ? 'Video replay' : 'Pose stream');
+  text('frameIdPill', 'Frame ' + count(pose?.frame_id));
+  text('poseDetectedValue', stalePose ? 'Stale' : !pose ? missing : pose.detected ? 'Detected' : 'None');
+  text('poseConfValue', stalePose ? missing : percent(pose?.pose_conf));
+  text('poseFpsValue', valid(pose?.source_fps) ? pose.source_fps.toFixed(1) + ' fps' : missing);
+  text('poseAgeValue', since(poseAge), stalePose ? 'warn' : '');
+  drawPose(pose, stalePose);
+}
+
+function render() {
+  const s = state.snapshot;
+  const pose = s.latest_pose, result = s.latest_inference;
+  const worker = s.inference_worker ?? {}, manager = s.event_manager ?? {};
+  const poseOnly = !worker.model_name && !worker.runtime && !result && state.model.enabled === false;
+  const expired = state.lastContact != null && Date.now() - state.lastContact > 6500;
+  const poseAge = age(s.last_pose_received_at_ms ?? pose?.ts_ms);
+  const predictionAge = age(s.last_inference_received_at_ms ?? result?.ts_ms);
+  const stalePose = expired || poseAge > 5000;
+  const staleResult = stalePose || predictionAge > 10000;
+  const newSegment = result && (
+    (valid(pose?.replay_id) && valid(result.replay_id) && pose.replay_id !== result.replay_id) ||
+    (pose?.camera_id && result.camera_id && pose.camera_id !== result.camera_id) ||
+    (valid(worker.feature_service?.segment_id) && worker.feature_service.segment_id > result.segment_id)
+  );
+  const streaming = state.connected && state.lastSocket && Date.now() - state.lastSocket < 6500;
+  if (expired) text('connectionBadge', 'Disconnected', 'bad');
+  else if (streaming) text('connectionBadge', 'Connected', 'good');
+  else text('connectionBadge', state.lastContact ? 'Polling' : 'Connecting');
+  if (staleResult) text('pipelineReadyPill', 'Stale data', 'warn');
+  else if (s.ready) text('pipelineReadyPill', 'Pipeline ready', 'good');
+  else text('pipelineReadyPill', s.ready === false ? 'Not ready' : 'Checking pipeline', 'warn');
+
+  if (posePaint !== null) cancelAnimationFrame(posePaint);
+  renderPose();
+  const cooldown = manager.cooldown_until_ms - now();
+  const label = {NORMAL: cooldown > 0 ? 'Cooldown' : 'Monitoring', SUSPECTED: 'Suspected', VERIFYING: 'Verifying', CONFIRMED: 'Confirmed'}[manager.state];
+  const waiting = poseOnly || !probability(result?.fall_probability) || staleResult || newSegment;
+  state.chartActive = !waiting;
+  if (waiting) state.history = [];
+  else recordWindow(result);
+  text('chartEmpty', poseOnly ? 'Pose-only mode' : staleResult ? 'No recent predictions' :
+    newSegment ? 'Collecting a new window…' : 'Waiting for predictions…');
+  text('eventStateBadge', poseOnly ? 'Pose only' : staleResult ? 'Stale' : waiting ? 'Waiting' : label ?? 'Unavailable',
+    waiting ? '' : manager.state === 'NORMAL' && !(cooldown > 0) ? 'good' : manager.state === 'CONFIRMED' ? 'bad' : 'warn');
+  text('probabilityValue', waiting ? missing : percent(result.fall_probability));
+  text('predictionLabel', poseOnly ? 'Inference disabled' : staleResult ? 'Last prediction stale' :
+    waiting ? 'Awaiting inference' : result.predicted_label === 1 ? 'At or above threshold' :
+    result.predicted_label === 0 ? 'Below threshold' : publicLabel(result.predicted_label_name));
+  text('windowLabel', staleResult && predictionAge != null ? 'Last score ' + since(predictionAge) + ' ago' :
+    waiting ? '' : 'Window ' + count(result.window_index));
+  text('scoreAge', !waiting && predictionAge != null ? since(predictionAge) + ' ago' : '');
+  text('eventPeakValue', waiting ? missing : percent(manager.current_event?.peak_probability));
+  text('currentEventValue', waiting ? missing : shortId(manager.current_event_id));
+  byId('currentEventValue').title = waiting ? '' : manager.current_event_id || '';
+  text('cooldownValue', !waiting && s.event_ready ? cooldown > 0 ? Math.ceil(cooldown / 1000) + ' s' : 'Inactive' : missing);
+  drawChart(result?.threshold ?? worker.threshold ?? state.model.threshold);
+  renderHealth(s, staleResult, poseOnly);
+}
+
+// Rows are refreshed asynchronously. Restore focus by ID, never by row number.
+function restoreReviewFocus(id, action = false) {
+  const body = byId('eventsTableBody');
+  const row = [...body.rows].find(item => item.dataset.eventId === id);
+  const target = row?.querySelector(action ? '.primary:enabled' : '.event-link') ??
+    body.querySelector('.primary:enabled:not([aria-disabled="true"])') ??
+    row?.querySelector('.event-link') ?? byId('refreshEventsBtn');
+  target.focus({preventScroll: true});
+  target.scrollIntoView({block: 'nearest'});
 }
 
 function renderEvents() {
-  const tbody = elements.eventsTableBody;
-  tbody.innerHTML = '';
-  const items = Array.isArray(state.events) ? state.events : [];
-  elements.eventsEmpty.style.display = items.length ? 'none' : 'grid';
-
-  items.forEach((event) => {
+  const body = byId('eventsTableBody');
+  const focused = body.contains(document.activeElement) ? document.activeElement : null;
+  const focusId = focused?.closest('tr')?.dataset.eventId;
+  const pending = state.events.filter(e => e.ack_status === 'PENDING');
+  const rows = byId('pendingOnly').checked ? pending : state.events;
+  text('pendingCount', pending.length, pending.length ? 'warn' : '');
+  const summary = pending.length + ' pending among ' + state.events.length + ' recent events';
+  const queueLink = byId('reviewQueue');
+  queueLink.title = summary;
+  queueLink.setAttribute('aria-label', 'Review queue, ' + summary);
+  if (byId('eventDetail').open) renderDetail();
+  text('eventCount', pending.length + ' pending · ' + state.events.length + ' recent');
+  byId('eventsEmpty').hidden = rows.length > 0;
+  text('eventsEmpty', rows.length ? '' : state.events.length ? 'No pending events.' : 'No confirmed events yet.');
+  const fragment = document.createDocumentFragment();
+  for (const event of rows) {
     const tr = document.createElement('tr');
-    tr.innerHTML = `
-      <td><span class="code-pill" title="${event.event_id}">${shortEventId(event.event_id)}</span></td>
-      <td>${event.state || '—'}</td>
-      <td>${event.ack_status || '—'}</td>
-      <td>${formatProbability(event.peak_probability)}</td>
-      <td>${formatTime(event.confirmed_at_ts_ms)}</td>
-      <td><div class="row-actions"></div></td>
-    `;
-    const actions = tr.querySelector('.row-actions');
-    const ackButton = document.createElement('button');
-    ackButton.className = 'action-btn';
-    ackButton.type = 'button';
-    ackButton.textContent = event.ack_status === 'ACKNOWLEDGED' ? 'ACKED' : 'ACK';
-    ackButton.disabled = event.ack_status === 'ACKNOWLEDGED';
-    ackButton.addEventListener('click', async () => {
-      ackButton.disabled = true;
-      try {
-        await fetch(`/api/v1/events/${encodeURIComponent(event.event_id)}/ack`, { method: 'POST' });
-        await refreshEvents();
-      } catch (err) {
-        console.error('ACK failed', err);
-      }
-    });
-    actions.appendChild(ackButton);
-    tbody.appendChild(tr);
-  });
+    const cell = value => {
+      const td = tr.insertCell();
+      td.textContent = value;
+      return td;
+    };
+    const id = event.event_id;
+    tr.dataset.eventId = id;
+    const link = document.createElement('button');
+    link.className = 'event-link mono';
+    link.type = 'button';
+    link.textContent = shortId(id);
+    link.title = 'Review ' + id;
+    link.setAttribute('aria-haspopup', 'dialog');
+    link.addEventListener('click', () => openDetail(event));
+    cell('').append(link);
+    const time = event.confirmed_at_ts_ms;
+    cell(valid(time) ? new Date(time).toLocaleString(undefined, {
+      month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit',
+    }) : missing);
+    cell(percent(event.peak_probability));
+    const waiting = event.ack_status === 'PENDING';
+    const reviewed = event.ack_status === 'ACKNOWLEDGED';
+    const reviewCell = cell(waiting ? 'Pending' : reviewed ? 'Reviewed' : event.ack_status === 'DISMISSED' ? 'Dismissed' : missing);
+    reviewCell.dataset.tone = waiting ? 'warn' : reviewed ? 'good' : '';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'primary';
+    button.disabled = !waiting || typeof id !== 'string' || !id || id === '.' || id === '..';
+    if (state.pending.has(id)) button.setAttribute('aria-disabled', 'true');
+    button.textContent = state.pending.has(id) ? 'Saving…' : waiting ? 'Acknowledge' : reviewed ? 'Acknowledged' : 'Dismissed';
+    button.setAttribute('aria-label', button.textContent + ' ' + shortId(id));
+    button.addEventListener('click', () => review(id, 'ack'));
+    cell('').append(button);
+    fragment.append(tr);
+  }
+  body.replaceChildren(fragment);
+  if (focusId) restoreReviewFocus(focusId, focused.classList.contains('primary'));
 }
 
-async function refreshStatus() {
+async function request(path, method = 'GET') {
+  const res = await fetch(path, {method, cache: 'no-store', signal: AbortSignal.timeout(6000)});
+  if (!res.ok) throw new Error('Request failed');
+  return res.json();
+}
+
+async function review(id, action) {
+  const dismissing = action === 'dismiss';
+  if (state.pending.has(id) || !id || id === '.' || id === '..') return;
+  state.pending.add(id);
+  renderEvents();
   try {
-    const res = await fetch('/api/v1/status');
-    if (!res.ok) return;
-    const payload = await res.json();
-    applySnapshot(payload);
-  } catch (err) {
-    console.error('Status fetch failed', err);
+    const updated = await request('/api/v1/events/' + encodeURIComponent(id) + '/' + action, 'POST');
+    if (updated.event_id !== id || updated.ack_status !== (dismissing ? 'DISMISSED' : 'ACKNOWLEDGED')) throw new Error('Review failed');
+    state.events = state.events.map(event => event.event_id === id ? updated : event);
+    if (state.detail?.event_id === id) byId('eventDetail').close();
+    text('eventFeedback', (dismissing ? 'Dismissed ' : 'Acknowledged ') + shortId(id) + '.', 'good');
+    refreshEvents();
+  } catch {
+    const where = state.detail?.event_id === id ? 'detailFeedback' : 'eventFeedback';
+    text(where, (dismissing ? 'Dismissal' : 'Acknowledgment') + ' failed. Refresh the queue or try again.', 'bad');
+  } finally {
+    state.pending.delete(id);
+    renderEvents();
   }
 }
 
 async function refreshEvents() {
+  const id = ++state.requestId;
+  byId('refreshEventsBtn').setAttribute('aria-busy', 'true');
   try {
-    const res = await fetch('/api/v1/events?limit=50');
-    if (!res.ok) return;
-    const payload = await res.json();
-    state.events = payload.items || [];
-    renderEvents();
-  } catch (err) {
-    console.error('Events fetch failed', err);
+    const {items} = await request('/api/v1/events?limit=50');
+    if (id !== state.requestId || !Array.isArray(items)) return;
+    const events = items.filter(e => e && typeof e.event_id === 'string');
+    if (!state.eventsLoaded || JSON.stringify(events) !== JSON.stringify(state.events)) {
+      state.eventsLoaded = true;
+      state.events = events;
+      renderEvents();
+    }
+    if (byId('eventFeedback').dataset.tone === 'warn') text('eventFeedback', '');
+  } catch {
+    if (id !== state.requestId) return;
+    text('eventFeedback', 'Event queue unavailable. Refresh to retry.', 'warn');
+    if (!state.events.length) {
+      state.eventsLoaded = false;
+      text('eventsEmpty', '');
+    }
+  } finally {
+    if (id === state.requestId) byId('refreshEventsBtn').removeAttribute('aria-busy');
   }
 }
 
 function applySnapshot(snapshot) {
-  state.snapshot = snapshot;
-  if (snapshot.latest_pose) state.latestPose = snapshot.latest_pose;
-  if (snapshot.latest_inference) {
-    state.latestInference = snapshot.latest_inference;
-    pushProbability(snapshot.latest_inference.fall_probability);
+  const prev = state.snapshot;
+  if (state.lastContact == null || prev.started_at !== snapshot.started_at || !state.requestedModel) {
+    state.history = [];
+    state.cursor = null;
+    state.model = {};
+    state.requestedModel = true;
+    request('/api/v1/model').then(model => {
+      if (state.snapshot.started_at !== snapshot.started_at) return;
+      state.model = model;
+      render();
+    }).catch(() => { /* Worker metadata remains available via status. */ });
+  } else {
+    // REST responses can arrive after newer frames have already streamed in.
+    for (const kind of ['pose', 'inference']) {
+      const stamp = 'last_' + kind + '_received_at_ms';
+      const key = 'latest_' + kind;
+      if (prev[stamp] > snapshot[stamp]) {
+        snapshot[key] = prev[key];
+        snapshot[stamp] = prev[stamp];
+      }
+    }
   }
-  if (snapshot.latest_event) state.latestEvent = snapshot.latest_event;
-  renderAll();
+  state.lastContact = Date.now();
+  state.snapshot = snapshot;
+  render();
 }
 
-function handleSocketMessage(message) {
-  const payload = typeof message === 'string' ? JSON.parse(message) : message;
+async function pollStatus() {
+  const requestId = ++state.statusRequest;
+  try {
+    const data = await request('/api/v1/status');
+    if (requestId === state.statusRequest) applySnapshot(data);
+  } catch {
+    if (!state.lastContact) text('connectionBadge', 'Unavailable', 'bad');
+  }
+}
+
+function handleSocketMessage(payload) {
+  const s = state.snapshot, data = payload.data;
+  if (!data) return;
+  state.lastSocket = state.lastContact = Date.now();
+  if (valid(payload.ts_ms)) state.skew = payload.ts_ms - Date.now();
   switch (payload.type) {
-    case 'hello':
     case 'heartbeat':
-      applySnapshot(payload.data || {});
-      break;
-    case 'pose_frame':
-      state.latestPose = payload.data;
-      renderAll();
-      break;
+    case 'hello':
+      state.statusRequest++;
+      applySnapshot(data);
+      return;
+    case 'pose_frame': {
+      if (payload.ts_ms < s.last_pose_received_at_ms) return;
+      const changed = s.latest_pose?.replay_id !== data.replay_id || s.latest_pose?.camera_id !== data.camera_id;
+      s.latest_pose = data;
+      s.last_pose_received_at_ms = payload.ts_ms;
+      if (changed) render();
+      else if (posePaint === null) posePaint = requestAnimationFrame(renderPose);
+      return;
+    }
     case 'inference_result':
-      state.latestInference = payload.data;
-      pushProbability(payload.data?.fall_probability);
-      renderAll();
+      if (payload.ts_ms < s.last_inference_received_at_ms) return;
+      if (payload.pipeline) {
+        const worker = {...s.inference_worker, ...payload.pipeline.inference_worker};
+        Object.assign(s, payload.pipeline, {inference_worker: worker});
+      }
+      s.latest_inference = data;
+      s.last_inference_received_at_ms = payload.ts_ms;
       break;
     case 'fall_event':
-      if (payload.data?.event) state.latestEvent = payload.data.event;
-      renderAll();
+      s.latest_event = data.event;
+      pollStatus();
       refreshEvents();
       break;
     case 'error':
-      console.error('Backend error', payload.data);
+      s.last_error = true;
       break;
-    default:
-      break;
+    default: return;
   }
+  render();
 }
 
-function connectWebSocket() {
-  if (state.ws) {
-    try { state.ws.close(); } catch (_) {}
-  }
-  const socket = new WebSocket(wsUrl());
-  state.ws = socket;
-  setBadge(elements.connectionBadge, 'Connecting', 'badge badge-muted');
-
-  socket.addEventListener('open', () => {
-    setBadge(elements.connectionBadge, 'Live', 'badge badge-live');
-  });
-  socket.addEventListener('message', (event) => {
-    handleSocketMessage(event.data);
+function connect() {
+  const socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/status');
+  socket.addEventListener('open', () => { state.connected = true; });
+  socket.addEventListener('message', event => {
+    let payload;
+    try { payload = JSON.parse(event.data); } catch { return; }
+    if (payload?.type) handleSocketMessage(payload);
   });
   socket.addEventListener('close', () => {
-    setBadge(elements.connectionBadge, 'Reconnecting', 'badge badge-muted');
-    if (state.reconnectTimer) clearTimeout(state.reconnectTimer);
-    state.reconnectTimer = setTimeout(connectWebSocket, 1500);
-  });
-  socket.addEventListener('error', () => {
-    setBadge(elements.connectionBadge, 'Connection Error', 'badge badge-error');
-    socket.close();
+    state.connected = false;
+    render();
+    setTimeout(connect, 2000);
   });
 }
 
-function renderAll() {
-  renderStatus();
-  drawSkeleton();
-  drawProbabilitySparkline();
+const detail = byId('eventDetail');
+const closeDetail = () => detail.close();
+byId('closeDetail').addEventListener('click', closeDetail);
+detail.addEventListener('close', () => {
+  if (detail.open) return;
+  const id = state.detail?.event_id;
+  state.detail = null;
+  if (id) restoreReviewFocus(id);
+});
+byId('confirmEvent').addEventListener('click', () => review(state.detail.event_id, 'ack'));
+byId('dismissEvent').addEventListener('click', () => {
+  if (state.pending.has(state.detail.event_id)) return;
+  if (state.confirmDismiss) return review(state.detail.event_id, 'dismiss');
+  state.confirmDismiss = true;
+  text('dismissEvent', 'Confirm dismissal', 'bad');
+  text('detailFeedback', 'Select Confirm dismissal to continue.', 'warn');
+});
+
+function openDetail(event) {
+  state.detail = event;
+  state.confirmDismiss = false;
+  text('dismissEvent', 'Dismiss event');
+  text('detailFeedback', '');
+  renderDetail();
+  detail.showModal();
 }
 
-function init() {
-  elements.refreshEventsBtn.addEventListener('click', refreshEvents);
-  window.addEventListener('resize', renderAll);
-  refreshStatus();
-  refreshEvents();
-  connectWebSocket();
-  setInterval(refreshStatus, 5000);
-  setInterval(refreshEvents, 10000);
+function renderDetail() {
+  const event = state.events.find(row => row.event_id === state.detail.event_id) ?? state.detail;
+  const info = event.metadata ?? {};
+  const pending = event.ack_status === 'PENDING';
+  const stamp = ms => valid(ms) ? new Date(ms).toLocaleString() : missing;
+  text('detailId', event.event_id);
+  text('detailPeak', percent(event.peak_probability));
+  text('detailState', pending ? 'Pending review' :
+    event.ack_status === 'DISMISSED' ? 'Dismissed' : 'Acknowledged', pending ? 'warn' : 'good');
+  const facts = document.createDocumentFragment();
+  for (const [label, value] of [
+    ['Camera', publicLabel(event.camera_id)],
+    ['First evidence', stamp(event.first_seen_ts_ms)],
+    ['Confirmed', stamp(event.confirmed_at_ts_ms)],
+    ['Closed', stamp(event.closed_at_ts_ms)],
+    ['Positive windows', count(event.positive_windows)],
+    ['Threshold', percent(event.threshold)],
+    ['Model version', publicLabel(info.model_version)],
+    ['Runtime', publicLabel(info.runtime)],
+    ['SHA-256', /^[a-f0-9]{64}$/i.test(info.model_sha256) ? info.model_sha256 : missing],
+    ['Reviewed', stamp(info.ack_updated_at_ts_ms)],
+  ]) {
+    const dt = document.createElement('dt'), dd = document.createElement('dd');
+    dt.textContent = label;
+    dd.textContent = value;
+    facts.append(dt, dd);
+  }
+  byId('detailFacts').replaceChildren(facts);
+  const actions = detail.querySelector('.dialog-actions');
+  if (!pending && actions.contains(document.activeElement)) byId('closeDetail').focus();
+  actions.hidden = !pending;
+  detail.querySelector('.caution').hidden = !pending;
+  for (const id of ['dismissEvent', 'confirmEvent']) {
+    byId(id).setAttribute('aria-disabled', String(state.pending.has(event.event_id)));
+  }
 }
 
-init();
+byId('focusButton').addEventListener('click', () => {
+  traces.length = 0;
+  state.centered = !state.centered;
+  byId('focusButton').setAttribute('aria-pressed', String(state.centered));
+  text('viewMode', state.centered ? 'Centered' : 'Full frame');
+  renderPose();
+});
+
+function setTheme(dark) {
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  byId('themeButton').setAttribute('aria-pressed', String(dark));
+  byId('themeButton').title = dark ? 'Use light mode' : 'Use dark mode';
+}
+
+let dark = true;
+try {
+  const saved = localStorage.getItem('poseguard.theme');
+  if (saved) dark = saved === 'dark';
+} catch { /* Storage is optional. */ }
+setTheme(dark);
+byId('themeButton').addEventListener('click', () => {
+  setTheme(document.documentElement.dataset.theme !== 'dark');
+  try { localStorage.setItem('poseguard.theme', document.documentElement.dataset.theme); }
+  catch { /* Keep the preference for this page only. */ }
+  render();
+});
+
+byId('pendingOnly').addEventListener('change', renderEvents);
+byId('refreshEventsBtn').addEventListener('click', refreshEvents);
+window.addEventListener('resize', render);
+pollStatus();
+refreshEvents();
+connect();
+setInterval(render, 1000);
+setInterval(pollStatus, 4000);
+setInterval(refreshEvents, 10000);

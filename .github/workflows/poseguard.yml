@@ -1,0 +1,103 @@
+name: PoseGuard
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Train, test and verify the ONNX release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-edge.txt
+            poseguard_backend/requirements.txt
+            poseguard_product/requirements.txt
+      - name: Install and check dependencies
+        run: |
+          python -m pip install -r requirements-edge.txt \
+            -r poseguard_backend/requirements.txt \
+            -r poseguard_product/requirements.txt pytest httpx
+          python -m pip check
+      - name: Run the full test suite
+        run: python -m pytest -q tests
+      - name: Train on the example skeletons
+        run: python train_fallvision_baseline_tqdm.py --data_root sample_data --output_dir Output
+      - name: Export, activate and verify demo-v1
+        run: |
+          python -m poseguard_edge.export --artifacts Output --registry models --version demo-v1
+          python -m poseguard_edge.registry --registry models activate demo-v1
+          python -m poseguard_edge.registry --registry models verify
+      - name: Check offline inference
+        run: |
+          python -m poseguard_product.infer --artifacts Output/baseline_bundle.joblib \
+            --csv_path sample_data/Fall/Bed/B_D_0001_keypoints.csv --save_json Output/result.json
+          python -m poseguard_product.infer --registry models \
+            --csv_path sample_data/Fall/Bed/B_D_0001_keypoints.csv --save_json Output/onnx-result.json
+      - name: Check prediction parity and benchmark two batch sizes
+        run: |
+          python -m poseguard_edge.benchmark --artifacts Output --release models/demo-v1 \
+            --batches 1 8 --warmup 2 --runs 10 --output Output/benchmark.json
+
+  edge:
+    name: Exercise the edge container and Prometheus
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and start the monitored demo
+        run: docker compose --profile monitoring up -d --build
+      - name: Check the runtime user and training dependency isolation
+        run: |
+          docker compose exec -T poseguard python - <<'PY'
+          import os
+          from importlib.util import find_spec
+
+          if os.geteuid() == 0:
+              raise SystemExit("PoseGuard is running as root")
+          for package in ("joblib", "sklearn"):
+              if find_spec(package) is not None:
+                  raise SystemExit(f"Unexpected training dependency in the edge image: {package}")
+          PY
+      - name: Verify the live model, demo event and Prometheus scrape
+        run: python scripts/smoke_edge.py --prometheus http://127.0.0.1:9090
+      - name: Exercise playback and event review in Chrome
+        run: |
+          npm install --prefix "$RUNNER_TEMP/reviewer" --no-save --ignore-scripts playwright-core@1.56.1
+          export NODE_PATH="$RUNNER_TEMP/reviewer/node_modules"
+          export CHROME_PATH
+          CHROME_PATH="$(command -v google-chrome)"
+          node scripts/check_reviewer.cjs
+          node scripts/check_site.cjs
+      - name: Package the static tour
+        uses: actions/upload-artifact@v4
+        with:
+          name: poseguard-tour
+          path: site/
+          if-no-files-found: error
+      - name: Inspect failed services
+        if: failure()
+        run: |
+          docker compose --profile monitoring ps -a
+          docker compose --profile monitoring logs --no-color --tail 100
+      - name: Remove the test stack and its temporary volumes
+        if: always()
+        run: docker compose --profile monitoring down --volumes --remove-orphans
