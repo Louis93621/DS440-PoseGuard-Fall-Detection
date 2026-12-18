@@ -8,13 +8,13 @@ PoseGuard runs a single camera or MP4 replay on a local CPU. MediaPipe extracts 
 
 ![PoseGuard motion study: the current pose in bone white with dashed left limbs over three grey earlier poses, the third scored window at 87.6% against the labelled 0.50 threshold, and a timeline marking where the five scored windows end](docs/project-page.png)
 
-From the repository root, start a static server with Python 3.
+Open the [interactive tour](https://louis93621.github.io/poseguard/) on GitHub Pages. To run the same files locally instead, start a static server with Python 3 from the repository root and open the [local copy](http://127.0.0.1:8080/).
 
 ```bash
 python -m http.server 8080 --bind 127.0.0.1 --directory site
 ```
 
-Open the [interactive tour](http://127.0.0.1:8080/). Press Play or use the arrow keys on the timeline. Turn off **Motion trail** to isolate the current pose. The tour replays bundled landmarks and five precomputed scores. It never opens a camera or connects to the Reviewer console. See [data and playback notes](docs/tour.md) for the source, timing and packaging instructions.
+Press Play or use the arrow keys on the timeline. Turn off **Motion trail** to isolate the current pose. The tour replays bundled landmarks and five precomputed scores. It never opens a camera or connects to the Reviewer console. See [data and playback notes](docs/tour.md) for the source, timing and packaging instructions.
 
 ## Start a monitored replay
 

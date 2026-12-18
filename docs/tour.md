@@ -2,13 +2,15 @@
 
 ## Try the static tour
 
-Download the `poseguard-tour` artifact from a successful PoseGuard workflow run. Extract it and keep the files together. From the folder containing `index.html`, run the following command and open [the local page](http://127.0.0.1:8080/).
+Open the [live tour](https://louis93621.github.io/poseguard/) on GitHub Pages. The [Pages workflow](../.github/workflows/pages.yml) publishes it from `site/` after each change to that folder on `main`.
+
+To run it locally, download the `poseguard-tour` artifact from a successful PoseGuard workflow run, or use the files committed under [site/](../site/). Keep the files together. From the folder containing `index.html`, run the following command and open [the local page](http://127.0.0.1:8080/).
 
 ```bash
 python -m http.server 8080 --bind 127.0.0.1
 ```
 
-The same files are committed under [site/](../site/). The tour needs no Python packages, model, backend or network connection beyond the local server. Use the timeline with a pointer, arrow keys, Home or End. Playback starts only on request and pauses when the page becomes hidden.
+The live and local copies are the same files. The tour needs no Python packages, model, backend or network connection beyond the server that delivers its files. Use the timeline with a pointer, arrow keys, Home or End. Playback starts only on request and pauses when the page becomes hidden.
 
 ## Read the sequence
 
@@ -28,6 +30,6 @@ The benchmark table uses batch size one from the [single-client](measurements/cp
 
 ## Hosting boundary
 
-Only the contents of `site/` belong on a static host. The page includes a descriptive title, headings, a summary, Open Graph text and source-code metadata. Set a canonical URL once a permanent host is chosen. Keep event history, model files, dashboards and APIs off the public host. The service sends a no-index directive, which cannot restrict access. Keep its ports on loopback or behind authenticated access.
+Only the contents of `site/` belong on a static host. The Pages workflow copies that folder and nothing else. The page includes a descriptive title, headings, a summary, Open Graph text and source-code metadata. Its canonical link and Open Graph address name the permanent host, `https://louis93621.github.io/poseguard/`. Update both in `site/index.html` if the tour moves. Keep event history, model files, dashboards and APIs off the public host. The service sends a no-index directive, which cannot restrict access. Keep its ports on loopback or behind authenticated access.
 
 Barlow Condensed is used for headings and panel labels, B612 for controls, copy and decimal readouts, and B612 Mono for identifiers, counters and timestamps. Commands and addresses use the platform's monospace font (Menlo, Consolas or Liberation Mono) because B612 Mono leaves a wide gap after full stops and colons, which makes `127.0.0.1` read as `127. 0. 0. 1`. The local Latin web fonts and their SIL Open Font License notices are in [site/fonts](../site/fonts/). Keep the notices with redistributed copies.
