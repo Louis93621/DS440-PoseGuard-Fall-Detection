@@ -181,7 +181,7 @@ def source_controls():
     st.html(
         '<div class="pg-note">Pose coordinates only. No video upload required.</div>'
     )
-    run = st.button("Run analysis", type="primary", use_container_width=True)
+    run = st.button("Run analysis", type="primary", use_container_width=True, key="pg_run")
     check, clear = st.columns(2)
     return (
         source,
@@ -303,7 +303,10 @@ def render_preview(preview, limited, message, threshold):
     )
 
 
-def event_details(result):
+def decision_notice(result):
+    """Say in words why the policy did or did not raise an alert."""
+    config = result.summary["alert_config"]
+    policy = f"{config['min_positive_run']} consecutive windows at {config['window_threshold']:.0%}"
     if result.summary["decision"] == "Insufficient windows":
         notice(
             "Insufficient windows",
@@ -315,6 +318,19 @@ def event_details(result):
             "No alert triggered",
             "The smoothed scores did not meet the current alert policy.",
         )
+    else:
+        count = len(result.events)
+        notice(
+            "Fall alert",
+            f"{count} {'event meets' if count == 1 else 'events meet'} the alert policy "
+            f"({policy}). Review each one in Events.",
+            "danger",
+        )
+
+
+def event_details(result):
+    if not result.events:
+        st.caption("No events under the current alert policy.")
     for event in result.events:
         section(
             f"Event {event['event_id']}", f"{event['severity'].capitalize()} severity"
@@ -529,14 +545,15 @@ def render_results(result, artifacts, elapsed):
     with overview:
         section(
             "Fall probability",
-            "Highlighted regions show alert windows" if alert else "",
+            "Shaded regions show alert windows" if alert else "By window",
         )
         score_chart(result)
-        event_details(result)
+        decision_notice(result)
     with player:
         playback(result)
     with events:
         event_details(result)
+        section("Window scores", f"{len(result.window_results)} windows")
         cols = [
             "window_index",
             "frame_start",
@@ -550,6 +567,15 @@ def render_results(result, artifacts, elapsed):
             result.window_results[cols].round(4),
             hide_index=True,
             use_container_width=True,
+            column_config={
+                "window_index": "Window",
+                "frame_start": "First frame",
+                "frame_end": "Last frame",
+                "fall_probability": "Score",
+                "smoothed_probability": "Smoothed",
+                "binary_prediction": "Smoothed at or above threshold",
+                "predicted_label": "Label",
+            },
         )
     with details:
         diagnostics(result, artifacts)

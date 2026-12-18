@@ -6,7 +6,7 @@ PoseGuard runs a single camera or MP4 replay on a local CPU. MediaPipe extracts 
 
 ## Explore a sample in your browser
 
-![PoseGuard motion study with the current pose in ice blue and three earlier poses in violet](docs/project-page.png)
+![PoseGuard motion study: the current pose in bone white with dashed left limbs over three grey earlier poses, the third scored window at 87.6% against the labelled 0.50 threshold, and a timeline marking where the five scored windows end](docs/project-page.png)
 
 From the repository root, start a static server with Python 3.
 
@@ -14,7 +14,7 @@ From the repository root, start a static server with Python 3.
 python -m http.server 8080 --bind 127.0.0.1 --directory site
 ```
 
-Open the [interactive tour](http://127.0.0.1:8080/). Press Play or use the arrow keys on the timeline. Turn off **Motion trail** to isolate the current pose. The tour replays bundled landmarks and five precomputed scores. It never opens a camera or connects to the reviewer. See [data and playback notes](docs/tour.md) for the source, timing and packaging instructions.
+Open the [interactive tour](http://127.0.0.1:8080/). Press Play or use the arrow keys on the timeline. Turn off **Motion trail** to isolate the current pose. The tour replays bundled landmarks and five precomputed scores. It never opens a camera or connects to the Reviewer console. See [data and playback notes](docs/tour.md) for the source, timing and packaging instructions.
 
 ## Start a monitored replay
 
@@ -25,11 +25,11 @@ docker compose --profile monitoring up -d --build
 python scripts/smoke_edge.py --prometheus http://127.0.0.1:9090
 ```
 
-Open the [reviewer](http://127.0.0.1:8010/reviewer/). Switch between centered and full-frame skeleton views, inspect scores with the arrow keys, then select an event ID to see its timestamps, threshold and exact model fingerprint. Acknowledging a record saves the review decision locally. Dismissing an active event also closes it and starts a cooldown.
+Open the [Reviewer console](http://127.0.0.1:8010/reviewer/). The annunciator at the top lights red while a confirmed fall waits for review, and the backend, inference, event manager, queue and worker tiles light amber or red with a caption when they need attention. Switch between centered and full-frame skeleton views and inspect scores with the arrow keys. Select **Review** or an event ID to see its timestamps, threshold and exact model fingerprint, then acknowledge or dismiss it there; the list itself never acknowledges an event. Acknowledging a record saves the review decision locally. Dismissing an active event also closes it and starts a cooldown.
 
-![PoseGuard reviewer during a real MP4 replay with a confirmed event, the model version and processing metrics](docs/reviewer.png)
+![PoseGuard Reviewer console during a real MP4 replay: a red annunciator tile reports a confirmed fall pending review, the bone-white skeleton with a dashed left side, the event state Confirmed with the latest window above the labelled 50% threshold, processing metrics and the event list](docs/reviewer.png)
 
-The reviewer starts in dark mode. Use the theme control to switch to light mode. Toggle **Trail** to inspect recent joint motion. The browser receives keypoints without the video. The chart shows the last 10, 30 or 80 windows and resets at stream discontinuities. The queue counts show when work is accumulating even if classification is fast.
+The Reviewer console starts in dark mode. Use the theme control to switch to the light day panel. Toggle **Trail** to inspect recent joint motion. The browser receives keypoints without the video. The chart shows the last 10, 30 or 80 windows and resets at stream discontinuities. The queue counts show when work is accumulating even if classification is fast.
 
 [Deployment and rollback](docs/deployment.md) · [Camera setup](docs/camera.md) · [Model format](docs/onnx.md) · [Monitoring](docs/metrics.md) · [Benchmark protocol](docs/benchmark.md)
 
@@ -110,15 +110,15 @@ python poseguard_backend/main.py sample_data/Fall/Bed/B_D_0001.mp4 \
   --port 8010 --events-db Output/fall.db --alert-log Output/fall.jsonl
 ```
 
-This example uses the local scikit-learn reference. For ONNX Runtime, follow the [release and activation steps](docs/deployment.md). Open the [reviewer dashboard](http://127.0.0.1:8010/reviewer/) or [API docs](http://127.0.0.1:8010/docs). From a second terminal with the same environment active, run the product console.
+This example uses the local scikit-learn reference. For ONNX Runtime, follow the [release and activation steps](docs/deployment.md). Open the [Reviewer console](http://127.0.0.1:8010/reviewer/) or [API docs](http://127.0.0.1:8010/docs). From a second terminal with the same environment active, run the Analysis console.
 
 ```bash
 python -m streamlit run poseguard_product/app.py --server.address 127.0.0.1
 ```
 
-The analysis console previews keypoints before inference, lets you inspect motion and probability timelines, and exports results. Changing the input clears stale predictions.
+The Analysis console previews keypoints before inference, lets you inspect motion and probability timelines, and exports results. Changing the input clears stale predictions. Its theme is set in `.streamlit/config.toml`, so start it from the repository root. Its **Live review** page takes snapshots of the same backend and links to the Reviewer console.
 
-![Offline analysis with the included bed sequence and frame scrubber](docs/analysis.png)
+![PoseGuard Analysis console, offline analysis of the included bed sequence: a fall alert with a peak score of 87.6% over five windows, the smoothed and raw scores against the 50% threshold, and the alert policy in words](docs/analysis.png)
 
 For a second replay use `"sample_data/No Fall/Bed/B_N_60.mp4"` with fresh event and log paths. In local checks, the fall replay produced a confirmed event and the no-fall bed replay produced none. The latter is a **different recording** from the standing false positive above. Repeated playback of a training or test clip is only an integration check.
 

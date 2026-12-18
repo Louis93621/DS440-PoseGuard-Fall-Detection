@@ -1,6 +1,6 @@
-# PoseGuard analysis console
+# PoseGuard Analysis console
 
-Run these commands from the repository root after [training the sample baseline](../README.md).
+Run these commands from the repository root after [training the sample baseline](../README.md). Streamlit reads the console theme from `.streamlit/config.toml` in the folder it starts from.
 
 ```bash
 python -m pip install -r poseguard_product/requirements.txt
@@ -20,6 +20,6 @@ The default model is `Output/baseline_bundle.joblib`. To use an active ONNX rele
 
 ## Live review
 
-Start the [local FastAPI backend](../README.md) and select **Live review**. The default URL is `http://127.0.0.1:8010`. Choose **Refresh snapshot** for a current reading or **Open live reviewer** to follow the stream continuously. Acknowledging or dismissing an event updates the connected backend.
+Start the [local FastAPI backend](../README.md) and select **Live review**. The default URL is `http://127.0.0.1:8010`. Choose **Refresh snapshot** for a current reading or **Open Reviewer console** to follow the stream continuously. Select an event under **Review event** to see its evidence (times, peak, threshold and model) before you acknowledge or dismiss it. Dismissal asks for a second confirmation. Both update the connected backend.
 
 PoseGuard is a research prototype. Review alerts independently. A missed alert cannot establish safety.

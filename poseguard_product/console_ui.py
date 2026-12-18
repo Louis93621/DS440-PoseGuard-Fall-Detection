@@ -13,15 +13,17 @@ def safe(value):
 
 def header(live=False):
     st.set_page_config(
-        page_title="PoseGuard · " + ("Live review" if live else "Offline analysis"),
+        page_title="PoseGuard · Analysis console · " + ("Live review" if live else "Offline analysis"),
         layout="wide",
         initial_sidebar_state="collapsed",
     )
     css = (Path(__file__).parent / "assets/style.css").read_text(encoding="utf-8")
     site = Path(__file__).resolve().parents[1] / "site"
     for name, family, weight in (
-        ("plex-sans", "IBM Plex Sans", "100 700"),
-        ("plex-mono", "IBM Plex Mono", "400"),
+        ("b612-400", "B612", "400"),
+        ("b612-700", "B612", "700"),
+        ("b612-mono-400", "B612 Mono", "400"),
+        ("b612-mono-700", "B612 Mono", "700"),
         ("barlow-condensed", "Barlow Condensed", "600"),
     ):
         font = site / "fonts" / f"{name}.woff2"
@@ -34,14 +36,21 @@ def header(live=False):
     logo = site / "mark.svg"
     mark = ""
     if logo.is_file():
-        data = b64encode(logo.read_bytes()).decode("ascii")
-        mark = f'<img src="data:image/svg+xml;base64,{data}" alt="" width="32" height="31">'
-    st.markdown(f"<style>{css}</style>", unsafe_allow_html=True)
+        # Inline the mark so its tones follow the panel tokens in either theme.
+        mark = (
+            logo.read_text(encoding="utf-8")
+            .replace("<svg ", '<svg aria-hidden="true" width="30" height="29" ', 1)
+            .replace('fill="#e8e6e1"', 'style="fill:var(--pg-ink)"')
+            .replace('fill="#8f9aa3"', 'style="fill:var(--pg-steel)"')
+            .replace('fill="#111315"', 'style="fill:var(--pg-panel)"')
+        )
+    # Style-only HTML is applied without taking a row in the layout.
+    st.html(f"<style>{css}</style>")
     with st.container(key="masthead"):
         brand, switch = st.columns([4, 1], vertical_alignment="center")
         with brand:
             st.markdown(
-                f'<div class="pg-brand">{mark}POSEGUARD<span>Analysis console</span></div>',
+                f'<div class="pg-brand">{mark}PoseGuard<span>Analysis console</span></div>',
                 unsafe_allow_html=True,
             )
         with switch:

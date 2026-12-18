@@ -2,6 +2,8 @@
 
 const byId = id => document.getElementById(id);
 const missing = '—';
+// Probability chart margins in CSS pixels, shared by drawing and pointer hit-testing.
+const CHART = {left: 54, right: 10};
 const publicLabel = value => typeof value === 'string' && /^[\w. +:-]{1,96}$/.test(value) ? value : missing;
 const state = {
   snapshot: {}, model: {}, history: [], events: [], pending: new Set(),
@@ -22,6 +24,15 @@ const text = (id, value, tone = '') => {
   const label = String(value ?? missing);
   if (element.textContent !== label) element.textContent = label;
   if (element.dataset.tone !== tone) element.dataset.tone = tone;
+};
+
+// Annunciator tile: the words change with the state, and the tile lights for caution or alarm.
+const annunciate = (id, label, level = '') => {
+  text(id, label);
+  const tile = byId(id).closest('.tile');
+  if ((tile.dataset.lit ?? '') === level) return;
+  if (level) tile.dataset.lit = level;
+  else delete tile.dataset.lit;
 };
 
 function latency(id, value) {
@@ -100,7 +111,10 @@ function drawPose(pose, stale) {
   byId('canvasEmpty').hidden = points.size > 0;
   if (!points.size) {
     traces.length = 0;
-    text('canvasEmpty', stale ? 'Pose stream stale' : !pose ? 'Waiting for pose frames…' :
+    // After a while without frames, say what to check instead of waiting silently.
+    const waited = performance.now() > 10000;
+    text('canvasEmpty', stale ? 'Pose stream stale. Check that the camera or replay is still running.' :
+      !pose ? waited ? 'No pose frames yet. Check the backend log and the video source.' : 'Waiting for pose frames…' :
       pose.detected ? 'No reliable keypoints' : 'No person detected');
     return;
   }
@@ -118,9 +132,20 @@ function drawPose(pose, stale) {
     if (traces.length > 18) traces.shift();
   }
   while (traces.length && performance.now() - traces[0].time > 580) traces.shift();
+  const plate = plateColors();
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
+  // Chronophotograph: up to three earlier poses as fading grey ghosts behind the current one.
+  const ghosts = traces.length > 3 ? [0, Math.floor(traces.length / 3), Math.floor(2 * traces.length / 3)] : [];
+  ghosts.forEach((index, order) => {
+    const ghost = traces[index].points;
+    ctx.globalAlpha = [.34, .52, .74][order];
+    strokeEdges(ctx, ghost, () => plate.ghost, () => [], 1.4);
+    for (const [, [x, y]] of ghost) ring(ctx, x, y, 2.2, plate.ghost, plate.viewport, 1);
+  });
+  ctx.globalAlpha = 1;
+  // Recent motion of the extremities as thin grey traces.
   for (const name of ['left_wrist', 'right_wrist', 'left_ankle', 'right_ankle', 'nose']) {
     for (let i = 1; i < traces.length; i++) {
       const start = traces[i - 1].points.get(name), end = traces[i].points.get(name);
@@ -128,56 +153,55 @@ function drawPose(pose, stale) {
       ctx.beginPath();
       ctx.moveTo(...start);
       ctx.lineTo(...end);
-      ctx.lineWidth = .6 + 2.4 * i / traces.length;
-      ctx.strokeStyle = name.endsWith('ankle') ? '#aa79ff' : '#7adaff';
-      ctx.globalAlpha = .7 * i / traces.length;
+      ctx.lineWidth = .6 + 1.2 * i / traces.length;
+      ctx.strokeStyle = plate.ghost;
+      ctx.globalAlpha = .8 * i / traces.length;
       ctx.stroke();
     }
   }
   ctx.globalAlpha = 1;
-  const spectrum = ctx.createLinearGradient(0, 28, 0, height - 30);
-  spectrum.addColorStop(0, '#90efff');
-  spectrum.addColorStop(.48, '#6dbaff');
-  spectrum.addColorStop(1, '#bf8bff');
-  ctx.beginPath();
-  for (const [a, b] of EDGES) {
-    if (!points.has(a) || !points.has(b)) continue;
-    ctx.moveTo(...points.get(a));
-    ctx.lineTo(...points.get(b));
-  }
-  // Use a single blur pass for the full skeleton, independent of joint count.
-  ctx.lineWidth = 5;
-  ctx.strokeStyle = spectrum;
-  ctx.shadowColor = '#618dff';
-  ctx.shadowBlur = 5;
-  ctx.globalAlpha = .33;
-  ctx.stroke();
-  ctx.shadowBlur = 0;
-  ctx.globalAlpha = 1;
-  ctx.lineWidth = 3.2;
-  ctx.stroke();
+  // Current pose: bone white, the left side steel grey and dashed, joints as small rings.
+  const left = name => name.startsWith('left_');
+  strokeEdges(ctx, points, (a, b) => left(a) && left(b) ? plate.steel : plate.bone,
+    (a, b) => left(a) && left(b) ? [6, 4] : [], 2.6);
   for (const [name, [x, y]] of points) {
     const small = name.includes('eye') || name.includes('ear');
-    const radius = small ? 2.2 : 4;
-    ctx.fillStyle = spectrum;
-    ctx.globalAlpha = .19;
-    ctx.beginPath();
-    ctx.arc(x, y, radius * 2.35, 0, 2 * Math.PI);
-    ctx.fill();
-    ctx.globalAlpha = 1;
-    ctx.beginPath();
-    ctx.arc(x, y, radius + 1.4, 0, 2 * Math.PI);
-    ctx.fillStyle = '#0f1b4e';
-    ctx.fill();
-    ctx.strokeStyle = spectrum;
-    ctx.lineWidth = 1.4;
-    ctx.stroke();
-    ctx.fillStyle = '#f6fcff';
-    ctx.beginPath();
-    ctx.arc(x, y, radius - .6, 0, 2 * Math.PI);
-    ctx.fill();
+    ring(ctx, x, y, small ? 2.4 : 3.8, left(name) ? plate.steel : plate.bone, plate.viewport, 1.6);
   }
   ctx.restore();
+}
+
+function plateColors() {
+  const style = getComputedStyle(document.documentElement);
+  const read = (key, fallback) => style.getPropertyValue(key).trim() || fallback;
+  return {
+    bone: read('--pg-bone', '#ece8df'), steel: read('--pg-steel', '#8f9aa3'),
+    ghost: read('--pg-ghost', '#6d7277'), viewport: read('--pg-viewport', '#0c0e10'),
+  };
+}
+
+function strokeEdges(ctx, points, color, dash, width) {
+  for (const [a, b] of EDGES) {
+    if (!points.has(a) || !points.has(b)) continue;
+    ctx.beginPath();
+    ctx.setLineDash(dash(a, b));
+    ctx.moveTo(...points.get(a));
+    ctx.lineTo(...points.get(b));
+    ctx.strokeStyle = color(a, b);
+    ctx.lineWidth = width;
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+}
+
+function ring(ctx, x, y, radius, stroke, fill, width) {
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, 2 * Math.PI);
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.strokeStyle = stroke;
+  ctx.lineWidth = width;
+  ctx.stroke();
 }
 
 // Each window is an observation, including consecutive windows with the same score.
@@ -214,78 +238,107 @@ function drawChart(threshold) {
     state.keyboard = false;
     text('chartSelection', '');
   }
+  const scores = values.map(v => v.fall_probability);
+  const limit = probability(threshold);
+  const above = limit ? scores.filter(v => v >= threshold).length : 0;
+  text('chartSummary', !values.length ? '' : 'Latest ' + percent(scores.at(-1)) +
+    ' · range ' + percent(Math.min(...scores)) + ' to ' + percent(Math.max(...scores)) +
+    (limit ? ' · ' + above + ' of ' + values.length + (values.length === 1 ? ' window' : ' windows') +
+      ' at or above ' + percent(threshold) : ''));
   if (!values.length) return;
   const style = getComputedStyle(document.documentElement);
   const color = key => style.getPropertyValue(key).trim();
-  const line = color('--line');
-  const spectrum = ctx.createLinearGradient(40, 0, width, 0);
-  spectrum.addColorStop(0, color('--accent'));
-  spectrum.addColorStop(1, line);
-  const left = 43, right = width - 8;
+  const ink = color('--pg-ink'), dim = color('--pg-dim'), rule = color('--pg-rule');
+  const signal = color('--pg-amber-text'), plate = color('--pg-module');
+  const left = CHART.left, right = width - CHART.right, top = 10, bottom = height - 24;
   const x = i => values.length === 1 ? right : left + (right - left) * i / (values.length - 1);
-  const y = v => 10 + (height - 20) * (1 - v);
-  ctx.font = '11px "Plex Mono", monospace';
-  ctx.fillStyle = color('--muted');
-  ctx.textBaseline = 'middle';
-  ctx.strokeStyle = color('--stroke');
+  const y = v => top + (bottom - top) * (1 - v);
+  // B612 figures are equal width; its mono cut puts wide gaps after full stops and commas.
+  ctx.font = '11px B612, sans-serif';
   ctx.lineWidth = 1;
+  // Probability scale.
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
   for (const level of [0, .25, .5, .75, 1]) {
+    ctx.fillStyle = dim;
     ctx.fillText(100 * level + '%', 0, y(level));
+    ctx.strokeStyle = rule;
     ctx.beginPath();
     ctx.moveTo(left, y(level));
     ctx.lineTo(right, y(level));
     ctx.stroke();
   }
-  const gradient = ctx.createLinearGradient(0, 0, 0, height);
-  gradient.addColorStop(0, '#8664ff42');
-  gradient.addColorStop(1, '#6386ff03');
-  ctx.beginPath();
-  values.forEach((v, i) => ctx.lineTo(x(i), y(v.fall_probability)));
-  ctx.lineWidth = 2.4;
-  ctx.lineJoin = 'round';
-  ctx.strokeStyle = spectrum;
-  ctx.stroke();
-  ctx.lineTo(right, y(0));
-  ctx.lineTo(x(0), y(0));
-  ctx.closePath();
-  ctx.fillStyle = gradient;
-  ctx.fill();
-  if (probability(threshold)) {
+  // Window axis: a tick per window, numbered from the newest backwards wherever a label fits.
+  ctx.textBaseline = 'alphabetic';
+  ctx.strokeStyle = dim;
+  ctx.fillStyle = dim;
+  let free = Infinity;
+  for (let i = values.length - 1; i >= 0; i--) {
+    const label = count(values[i].window_index);
+    const size = ctx.measureText(label).width;
+    const newest = i === values.length - 1;
+    const start = newest ? x(i) + 4 - size : Math.max(left, x(i) - size / 2);
+    const labelled = start + size + 10 <= free && start >= left;
     ctx.beginPath();
-    ctx.setLineDash([5, 4]);
-    ctx.strokeStyle = color('--threshold');
+    ctx.moveTo(x(i), bottom);
+    ctx.lineTo(x(i), bottom + (labelled ? 6 : 3));
+    ctx.stroke();
+    if (!labelled) continue;
+    ctx.textAlign = 'left';
+    ctx.fillText(label, start, height - 4);
+    free = start - 6;
+  }
+  ctx.textAlign = 'left';
+  ctx.fillStyle = dim;
+  ctx.fillText('Window', 0, height - 4);
+  if (limit) {
+    ctx.beginPath();
+    ctx.setLineDash([6, 4]);
+    ctx.strokeStyle = signal;
     ctx.lineWidth = 1.5;
     ctx.moveTo(left, y(threshold));
     ctx.lineTo(right, y(threshold));
     ctx.stroke();
     ctx.setLineDash([]);
+    // Label the line itself, on a plate so the trace never hides it.
+    const label = 'Threshold ' + percent(threshold);
+    const labelWidth = ctx.measureText(label).width + 10;
+    const labelY = threshold > .85 ? y(threshold) + 10 : y(threshold) - 10;
+    ctx.fillStyle = plate;
+    ctx.fillRect(left + 4, labelY - 8, labelWidth, 16);
+    ctx.fillStyle = signal;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, left + 9, labelY);
   }
+  ctx.beginPath();
+  values.forEach((v, i) => ctx.lineTo(x(i), y(v.fall_probability)));
+  ctx.lineWidth = 1.6;
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = ink;
+  ctx.stroke();
   if (index >= 0) {
     const selected = values[index];
-    ctx.strokeStyle = color('--muted');
+    ctx.strokeStyle = color('--pg-muted');
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(x(index), 10);
-    ctx.lineTo(x(index), height - 10);
+    ctx.moveTo(x(index), top);
+    ctx.lineTo(x(index), bottom);
     ctx.stroke();
     const label = 'Window ' + count(selected.window_index) + ' · ' + percent(selected.fall_probability);
     text('chartTip', label);
     text('chartSelection', state.keyboard ? label : '');
     tip.style.left = Math.max(0, Math.min(width - tip.offsetWidth, x(index) - tip.offsetWidth / 2)) + 'px';
-    tip.style.top = (selected.fall_probability > .5 ? height - 38 : 5) + 'px';
+    tip.style.top = (selected.fall_probability > .5 ? bottom - 34 : 4) + 'px';
   }
+  // Every window is a point: filled at or above the threshold, a ring below it.
+  const small = values.length > 30 ? 2.2 : 3;
   for (let i = 0; i < values.length; i++) {
     const focus = i === index || i === values.length - 1;
-    if (!focus && values.length > 14) continue;
-    ctx.beginPath();
-    ctx.arc(x(i), y(values[i].fall_probability), focus ? 4.7 : 3, 0, 2 * Math.PI);
-    ctx.fillStyle = line;
-    ctx.strokeStyle = color('--paper');
-    ctx.lineWidth = 1.5;
-    ctx.fill();
-    ctx.stroke();
+    const hit = limit && values[i].fall_probability >= threshold;
+    ring(ctx, x(i), y(values[i].fall_probability), focus ? 4.6 : small, ink, hit ? ink : plate, 1.4);
   }
 }
+
 
 function setCursor(observation = null, keyboard = false) {
   state.cursor = observation;
@@ -298,7 +351,8 @@ byId('historyLimit').addEventListener('change', () => setCursor());
 chart.addEventListener('pointermove', event => {
   if (state.keyboard) return;
   const values = visibleWindows();
-  const fraction = Math.max(0, Math.min(1, (event.offsetX - 43) / Math.max(1, chart.clientWidth - 51)));
+  const fraction = Math.max(0, Math.min(1, (event.offsetX - CHART.left) /
+    Math.max(1, chart.clientWidth - CHART.left - CHART.right)));
   setCursor(values[Math.round(fraction * (values.length - 1))]);
 });
 chart.addEventListener('pointerleave', () => { if (!state.keyboard) setCursor(); });
@@ -332,10 +386,13 @@ function renderHealth(s, expired, poseOnly) {
   text('modelVersion', poseOnly ? missing : publicLabel(w.model_version ?? model.model_version));
   const sha = w.model_sha256 ?? model.model_sha256;
   text('modelSha', !poseOnly && /^[a-f\d]{8,64}$/i.test(sha) ? sha.slice(0, 10) : missing);
+  // Health annunciator: tiles stay dark with a green lamp when normal and light up with words when not.
+  const lost = state.lastContact != null && Date.now() - state.lastContact > 6500;
   const status = (id, ready, off = false) => {
-    if (expired || ready == null) text(id, missing);
-    else if (off) text(id, 'Off');
-    else text(id, ready ? 'Ready' : 'Not ready', ready ? 'good' : 'warn');
+    if (id === 'readyValue' && lost) annunciate(id, 'No contact', 'alarm');
+    else if (expired || ready == null) annunciate(id, missing);
+    else if (off) annunciate(id, 'Off');
+    else annunciate(id, ready ? 'Ready' : 'Not ready', ready ? 'ready' : 'caution');
   };
   status('readyValue', s.ready);
   status('inferenceReadyValue', s.inference_ready, poseOnly);
@@ -346,12 +403,25 @@ function renderHealth(s, expired, poseOnly) {
   const total = drops.some(valid) ? drops.filter(valid).reduce((a, b) => a + b, 0) : null;
   text('queueDrops', count(total), total > 0 ? 'warn' : '');
   const caps = s.queue_capacities ?? {};
-  depth('frameQueueValue', s.frame_queue_size, caps.frames);
-  depth('poseQueueValue', s.pose_queue_size, caps.poses);
-  depth('inferenceInQueueValue', s.inference_input_queue_size, caps.inference_input);
-  depth('inferenceOutQueueValue', s.inference_output_queue_size, caps.inference_output);
+  const queues = [
+    ['Frames', s.frame_queue_size, caps.frames], ['Poses', s.pose_queue_size, caps.poses],
+    ['Inference in', s.inference_input_queue_size, caps.inference_input],
+    ['Inference out', s.inference_output_queue_size, caps.inference_output],
+  ];
+  ['frameQueueValue', 'poseQueueValue', 'inferenceInQueueValue', 'inferenceOutQueueValue']
+    .forEach((id, i) => depth(id, queues[i][1], queues[i][2]));
+  const full = queues.find(([, size, capacity]) => valid(size) && capacity > 0 && size / capacity >= .8);
+  if (lost || !queues.some(([, size]) => valid(size))) annunciate('queueState', missing);
+  else if (full) annunciate('queueState', full[0] + ' queue ' + Math.round(100 * full[1] / full[2]) + '% full', 'caution');
+  else if (total > 0) annunciate('queueState', count(total) + (total === 1 ? ' item dropped' : ' items dropped'), 'caution');
+  else annunciate('queueState', 'Flowing', 'ready');
   text('predictionCount', count(w.predictions_emitted));
   text('errorCount', count(w.errors_total), w.errors_total > 0 ? 'bad' : '');
+  const workerFailed = [s, s.camera, s.pose_worker, w, s.alert_service].some(worker => worker?.last_error);
+  if (lost || !Object.keys(w).length) annunciate('errorState', missing);
+  else if (w.errors_total > 0) annunciate('errorState', count(w.errors_total) + ' inference ' + (w.errors_total === 1 ? 'error' : 'errors'), 'caution');
+  else if (workerFailed) annunciate('errorState', 'Reported · see logs', 'caution');
+  else annunciate('errorState', 'None', 'ready');
   latency('modelLatency', state.chartActive ? w.last_model_ms : null);
   latency('featureLatency', state.chartActive ? w.last_feature_ms : null);
   latency('frameAge', state.chartActive ? w.last_frame_age_ms : null);
@@ -378,6 +448,7 @@ function renderPose() {
   text('poseConfValue', stalePose ? missing : percent(pose?.pose_conf));
   text('poseFpsValue', valid(pose?.source_fps) ? pose.source_fps.toFixed(1) + ' fps' : missing);
   text('poseAgeValue', since(poseAge), stalePose ? 'warn' : '');
+  byId('sourceLamp').toggleAttribute('data-on', Boolean(pose) && !stalePose);
   drawPose(pose, stalePose);
 }
 
@@ -417,6 +488,12 @@ function render() {
   text('eventStateBadge', poseOnly ? 'Pose only' : staleResult ? 'Stale' : waiting ? 'Waiting' : label ?? 'Unavailable',
     waiting ? '' : manager.state === 'NORMAL' && !(cooldown > 0) ? 'good' : manager.state === 'CONFIRMED' ? 'bad' : 'warn');
   text('probabilityValue', waiting ? missing : percent(result.fall_probability));
+  const limit = result?.threshold ?? worker.threshold ?? state.model.threshold;
+  const gauge = byId('scoreGauge');
+  gauge.style.setProperty('--level', waiting ? 0 : result.fall_probability);
+  if (probability(limit)) gauge.style.setProperty('--limit', 100 * limit + '%');
+  gauge.toggleAttribute('data-empty', !probability(limit));
+  text('gaugeLimitLabel', 'Threshold ' + percent(limit));
   text('predictionLabel', poseOnly ? 'Inference disabled' : staleResult ? 'Last prediction stale' :
     waiting ? 'Awaiting inference' : result.predicted_label === 1 ? 'At or above threshold' :
     result.predicted_label === 0 ? 'Below threshold' : publicLabel(result.predicted_label_name));
@@ -435,8 +512,8 @@ function render() {
 function restoreReviewFocus(id, action = false) {
   const body = byId('eventsTableBody');
   const row = [...body.rows].find(item => item.dataset.eventId === id);
-  const target = row?.querySelector(action ? '.primary:enabled' : '.event-link') ??
-    body.querySelector('.primary:enabled:not([aria-disabled="true"])') ??
+  const target = row?.querySelector(action ? '.row-action' : '.event-link') ??
+    body.querySelector('tr[data-pending] .row-action') ??
     row?.querySelector('.event-link') ?? byId('refreshEventsBtn');
   target.focus({preventScroll: true});
   target.scrollIntoView({block: 'nearest'});
@@ -482,22 +559,44 @@ function renderEvents() {
     cell(percent(event.peak_probability));
     const waiting = event.ack_status === 'PENDING';
     const reviewed = event.ack_status === 'ACKNOWLEDGED';
-    const reviewCell = cell(waiting ? 'Pending' : reviewed ? 'Reviewed' : event.ack_status === 'DISMISSED' ? 'Dismissed' : missing);
-    reviewCell.dataset.tone = waiting ? 'warn' : reviewed ? 'good' : '';
+    if (waiting) tr.dataset.pending = '';
+    const reviewCell = cell('');
+    const word = document.createElement('span');
+    word.className = 'review-state';
+    word.textContent = waiting ? 'Pending review' : reviewed ? 'Acknowledged' : event.ack_status === 'DISMISSED' ? 'Dismissed' : missing;
+    reviewCell.append(word);
+    // Every decision goes through the evidence: the row action opens the event, never acknowledges it.
     const button = document.createElement('button');
     button.type = 'button';
-    button.className = 'primary';
-    button.disabled = !waiting || typeof id !== 'string' || !id || id === '.' || id === '..';
-    if (state.pending.has(id)) button.setAttribute('aria-disabled', 'true');
-    button.textContent = state.pending.has(id) ? 'Saving…' : waiting ? 'Acknowledge' : reviewed ? 'Acknowledged' : 'Dismissed';
+    button.className = 'button row-action';
+    button.textContent = waiting ? 'Review' : 'Details';
     button.setAttribute('aria-label', button.textContent + ' ' + shortId(id));
-    button.addEventListener('click', () => review(id, 'ack'));
+    button.setAttribute('aria-haspopup', 'dialog');
+    button.addEventListener('click', () => openDetail(event, true));
     cell('').append(button);
     fragment.append(tr);
   }
   body.replaceChildren(fragment);
-  if (focusId) restoreReviewFocus(focusId, focused.classList.contains('primary'));
+  renderAlarm(pending);
+  if (focusId) restoreReviewFocus(focusId, focused.classList.contains('row-action'));
 }
+
+// The top annunciator tile lights red while a confirmed fall waits for a person, and says what is waiting.
+function renderAlarm(pending) {
+  const review = byId('alarmReview');
+  review.hidden = !pending.length;
+  if (!state.eventsLoaded) return annunciate('alarmState', state.eventsFailed ? 'Queue unavailable' : 'Checking queue',
+    state.eventsFailed ? 'caution' : '');
+  if (!pending.length) return annunciate('alarmState', 'None pending review');
+  const newest = pending[0];
+  annunciate('alarmState', pending.length === 1 ? 'Pending review · ' + shortId(newest.event_id) :
+    pending.length + ' pending review', 'alarm');
+  review.setAttribute('aria-label', 'Review the newest pending event, ' + shortId(newest.event_id));
+}
+byId('alarmReview').addEventListener('click', () => {
+  const newest = state.events.find(event => event.ack_status === 'PENDING');
+  if (newest) openDetail(newest);
+});
 
 async function request(path, method = 'GET') {
   const res = await fetch(path, {method, cache: 'no-store', signal: AbortSignal.timeout(6000)});
@@ -533,7 +632,11 @@ async function refreshEvents() {
     const {items} = await request('/api/v1/events?limit=50');
     if (id !== state.requestId || !Array.isArray(items)) return;
     const events = items.filter(e => e && typeof e.event_id === 'string');
-    if (!state.eventsLoaded || JSON.stringify(events) !== JSON.stringify(state.events)) {
+    state.lastEventsAt = Date.now();
+    const recovered = state.eventsFailed;
+    state.eventsFailed = false;
+    byId('eventsError').hidden = true;
+    if (recovered || !state.eventsLoaded || JSON.stringify(events) !== JSON.stringify(state.events)) {
       state.eventsLoaded = true;
       state.events = events;
       renderEvents();
@@ -541,11 +644,17 @@ async function refreshEvents() {
     if (byId('eventFeedback').dataset.tone === 'warn') text('eventFeedback', '');
   } catch {
     if (id !== state.requestId) return;
-    text('eventFeedback', 'Event queue unavailable. Refresh to retry.', 'warn');
+    // A clear fault beside the table, with its own retry. A list loaded earlier stays visible.
+    state.eventsFailed = true;
     if (!state.events.length) {
       state.eventsLoaded = false;
       text('eventsEmpty', '');
     }
+    text('eventsErrorText', state.events.length ?
+      'Showing the list loaded at ' + new Date(state.lastEventsAt).toLocaleTimeString() + '. Check that the backend is running, then retry.' :
+      'The list could not be loaded from the backend. Check that it is running, then retry.');
+    byId('eventsError').hidden = false;
+    renderAlarm(state.events.filter(e => e.ack_status === 'PENDING'));
   } finally {
     if (id === state.requestId) byId('refreshEventsBtn').removeAttribute('aria-busy');
   }
@@ -652,8 +761,12 @@ byId('closeDetail').addEventListener('click', closeDetail);
 detail.addEventListener('close', () => {
   if (detail.open) return;
   const id = state.detail?.event_id;
+  const opener = state.opener;
   state.detail = null;
-  if (id) restoreReviewFocus(id);
+  state.opener = null;
+  // Focus goes back to the control that opened the review if it is still on screen (rows are redrawn on refresh).
+  if (opener?.isConnected && !opener.closest('[hidden]')) opener.focus({preventScroll: true});
+  else if (id) restoreReviewFocus(id, state.fromAction);
 });
 byId('confirmEvent').addEventListener('click', () => review(state.detail.event_id, 'ack'));
 byId('dismissEvent').addEventListener('click', () => {
@@ -664,8 +777,10 @@ byId('dismissEvent').addEventListener('click', () => {
   text('detailFeedback', 'Select Confirm dismissal to continue.', 'warn');
 });
 
-function openDetail(event) {
+function openDetail(event, fromAction = false) {
   state.detail = event;
+  state.opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+  state.fromAction = fromAction;
   state.confirmDismiss = false;
   text('dismissEvent', 'Dismiss event');
   text('detailFeedback', '');
@@ -739,6 +854,7 @@ byId('themeButton').addEventListener('click', () => {
 
 byId('pendingOnly').addEventListener('change', renderEvents);
 byId('refreshEventsBtn').addEventListener('click', refreshEvents);
+byId('retryEvents').addEventListener('click', refreshEvents);
 window.addEventListener('resize', render);
 pollStatus();
 refreshEvents();

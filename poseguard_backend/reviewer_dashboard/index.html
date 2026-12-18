@@ -5,38 +5,41 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
   <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#111315">
   <title>PoseGuard · Reviewer console</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 42 40%22%3E%3Cpath d=%22M2 36 12 4h13c7 0 11 4.8 9.2 10.6C32.7 20 27.8 23 21 23h-3l-4.2 13z%22 fill=%22%23e8e6e1%22/%3E%3Cpath d=%22m14 36 6-20h8c6.5 0 9.5-2.5 10.7-5.8C40 23 32 28 22.8 28l-2.5 8z%22 fill=%22%238f9aa3%22/%3E%3Ccircle cx=%2224%22 cy=%2211%22 r=%223.1%22 fill=%22%23111315%22/%3E%3C/svg%3E">
   <link rel="stylesheet" href="./styles.css">
   <script src="./app.js" defer></script>
 </head>
 <body>
-  <header>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="masthead">
     <div class="wrap bar">
       <div class="brand">
         <svg aria-hidden="true" viewBox="0 0 42 40" xmlns="http://www.w3.org/2000/svg" fill="none">
-          <path d="M2 36 12 4h13c7 0 11 4.8 9.2 10.6C32.7 20 27.8 23 21 23h-3l-4.2 13z" fill="#9980ff"/>
-          <path d="m14 36 6-20h8c6.5 0 9.5-2.5 10.7-5.8C40 23 32 28 22.8 28l-2.5 8z" fill="#85e6ff"/>
-          <circle cx="24" cy="11" r="3.1" fill="#090e1c"/>
+          <path class="mark-near" d="M2 36 12 4h13c7 0 11 4.8 9.2 10.6C32.7 20 27.8 23 21 23h-3l-4.2 13z"/>
+          <path class="mark-far" d="m14 36 6-20h8c6.5 0 9.5-2.5 10.7-5.8C40 23 32 28 22.8 28l-2.5 8z"/>
+          <circle class="mark-eye" cx="24" cy="11" r="3.1"/>
         </svg>
-        PoseGuard<span>Reviewer console</span>
+        <span class="brand-name">PoseGuard</span><span class="brand-sub">Reviewer console</span>
       </div>
       <div class="bar-tools">
         <a id="reviewQueue" class="review-link" href="#events" aria-label="Review recent events">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 16H5c2-2 2-4 2-7a5 5 0 0 1 10 0c0 3 0 5 2 7ZM10 20h4M12 4V2"/></svg>
-          <span>Pending · last 50</span><b id="pendingCount">—</b>
+          <span>Pending review · last 50</span><b id="pendingCount">—</b>
         </a>
         <span id="connectionBadge" class="status" role="status">Connecting</span>
-        <a href="/docs" target="_blank" rel="noopener noreferrer">API docs
+        <a class="docs-link" href="/docs" target="_blank" rel="noopener noreferrer">API docs
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 15 15 5M5 5h10v10"/></svg>
         </a>
-        <button id="themeButton" type="button" aria-label="Dark mode" aria-pressed="true" title="Use light mode">
+        <button id="themeButton" class="icon-button" type="button" aria-label="Dark mode" aria-pressed="true" title="Use light mode">
           <svg viewBox="0 0 24 24" aria-hidden="true" class="moon"><path d="M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z"/></svg>
           <svg viewBox="0 0 24 24" aria-hidden="true" class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2m10-10h-2M4 12H2M5 5l1.5 1.5m11 11L19 19m0-14-1.5 1.5m-11 11L5 19"/></svg>
         </button>
       </div>
     </div>
   </header>
-  <main class="wrap">
+  <main id="main" class="wrap">
     <div class="overview">
       <div class="heading">
         <h1>Live monitoring</h1>
@@ -49,27 +52,52 @@
       </dl>
     </div>
 
+    <section class="annunciator" aria-labelledby="annunciatorTitle">
+      <h2 id="annunciatorTitle" class="placard">Annunciator</h2>
+      <ul class="tiles">
+        <li class="tile tile-alarm" id="alarmTile">
+          <span class="tile-name">Confirmed fall</span>
+          <span class="tile-state" id="alarmState" role="status">Checking queue</span>
+          <button id="alarmReview" class="tile-action" type="button" hidden>Review now</button>
+        </li>
+        <li class="tile" id="backendTile"><span class="tile-name">Backend</span><span class="tile-state" id="readyValue">—</span></li>
+        <li class="tile" id="inferenceTile"><span class="tile-name">Inference</span><span class="tile-state" id="inferenceReadyValue">—</span></li>
+        <li class="tile" id="eventTile"><span class="tile-name">Event manager</span><span class="tile-state" id="eventReadyValue">—</span></li>
+        <li class="tile" id="queueTile"><span class="tile-name">Queues</span><span class="tile-state" id="queueState">—</span></li>
+        <li class="tile" id="errorTile"><span class="tile-name">Worker errors</span><span class="tile-state" id="errorState">—</span></li>
+      </ul>
+    </section>
+
     <div class="streams">
-      <section class="panel pose">
-        <div class="panel-head">
-          <h2><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5M8 12h8m-4 0v3m-2 2 2-2 2 2"/><circle cx="12" cy="8.5" r="1.5"/></svg>Pose stream</h2>
+      <section class="module pose" aria-labelledby="poseTitle">
+        <div class="module-head">
+          <h2 id="poseTitle" class="placard">Pose stream</h2>
           <span id="cameraIdPill" class="mono">—</span>
         </div>
         <div class="viewport">
-          <div class="capture-info"><span id="sourceType">Source</span></div>
-          <button type="button" id="focusButton" aria-label="Center on pose" aria-pressed="true" title="Switch between centered and full-frame views">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/><circle cx="12" cy="12" r="3"/></svg>
-            <span id="viewMode">Centered</span>
-          </button>
-          <div class="reticle" aria-hidden="true"></div>
-          <button type="button" id="trailButton" aria-label="Motion trail" aria-pressed="true" title="Show recent joint motion">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h7M3 12h4m-4 5h7"/><circle cx="15" cy="12" r="6"/></svg>
-            <span>Trail</span>
-          </button>
-          <canvas id="skeletonCanvas" role="img" aria-label="Pose keypoints without camera imagery"></canvas>
-          <div id="canvasEmpty" class="center">Waiting for pose frames…</div>
-          <span class="privacy"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="8" width="12" height="9" rx="2"/><path d="M7 8V6a3 3 0 0 1 6 0v2"/></svg>Keypoints only</span>
-          <span id="frameIdPill" class="mono">—</span>
+          <div class="viewport-bar">
+            <span class="capture-info"><span class="lamp" id="sourceLamp"></span><span id="sourceType">Source</span></span>
+            <div class="view-tools" role="group" aria-label="View options">
+              <button type="button" id="trailButton" class="toggle" aria-label="Motion trail" aria-pressed="true" title="Show earlier poses and recent joint motion">
+                <span class="lamp" aria-hidden="true"></span><span>Trail</span>
+              </button>
+              <button type="button" id="focusButton" class="toggle view-mode" aria-label="Center on pose" aria-pressed="true" title="Switch between centered and full-frame views">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/><circle cx="12" cy="12" r="3"/></svg>
+                <span id="viewMode">Centered</span>
+              </button>
+            </div>
+          </div>
+          <div class="plot">
+            <canvas id="skeletonCanvas" role="img" aria-label="Pose keypoints without camera imagery. The current pose is drawn solid, left limbs dashed, earlier poses in grey."></canvas>
+            <div class="scale scale-h" aria-hidden="true"></div>
+            <div class="scale scale-v" aria-hidden="true"></div>
+            <div id="canvasEmpty" class="center">Waiting for pose frames…</div>
+          </div>
+          <div class="viewport-foot">
+            <span class="privacy"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="8" width="12" height="9" rx="2"/><path d="M7 8V6a3 3 0 0 1 6 0v2"/></svg>Keypoints only</span>
+            <span class="plate-key" aria-hidden="true"><span class="key-now">Current</span><span class="key-left">Left</span><span class="key-ghost">Earlier</span></span>
+            <span id="frameIdPill" class="mono">—</span>
+          </div>
         </div>
         <dl class="readouts">
           <div><dt>Detection</dt><dd id="poseDetectedValue">—</dd></div>
@@ -78,32 +106,43 @@
           <div><dt>Last pose</dt><dd id="poseAgeValue">—</dd></div>
         </dl>
       </section>
-      <section class="panel risk">
-        <div class="panel-head">
-          <h2><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>Fall probability</h2>
+      <section class="module risk" aria-labelledby="riskTitle">
+        <div class="module-head">
+          <h2 id="riskTitle" class="placard">Fall probability</h2>
           <span id="eventStateBadge" class="status pill" role="status">Waiting</span>
         </div>
-        <div class="reading">
-          <strong id="probabilityValue">—</strong>
-          <div><span id="predictionLabel">Awaiting inference</span><small><span id="windowLabel">Window —</span><span id="scoreAge"></span></small></div>
-        </div>
-        <div class="sparkline">
-          <canvas id="probabilityCanvas" tabindex="0" role="img" aria-describedby="chartHelp" aria-label="Recent fall probabilities"></canvas>
-          <span id="chartTip" aria-hidden="true" hidden></span>
-          <span id="chartEmpty" class="center">Waiting for predictions…</span>
-        </div>
-        <span class="sr-only" id="chartHelp">Use the left and right arrow keys to inspect a window. Home and End select the oldest and newest windows. Escape returns to live.</span>
-        <span class="sr-only" id="chartSelection" role="status" aria-atomic="true"></span>
-        <div class="legend">
-          <div class="range">
-            <span id="historyLabel">Recent windows</span>
-            <select id="historyLimit" aria-label="Maximum windows shown" title="Maximum windows shown">
-              <option value="10">Last 10</option>
-              <option value="30">Last 30</option>
-              <option value="80" selected>Last 80</option>
-            </select>
+        <div class="risk-body">
+          <div class="reading">
+            <strong id="probabilityValue">—</strong>
+            <div class="reading-label"><span id="predictionLabel">Awaiting inference</span><small><span id="windowLabel">Window —</span><span id="scoreAge"></span></small></div>
           </div>
-          <span id="thresholdLabel">Threshold —</span>
+          <div class="gauge" id="scoreGauge" aria-hidden="true">
+            <div class="gauge-track"><span class="gauge-fill"></span><span class="gauge-limit"></span></div>
+            <div class="gauge-scale"><span>0%</span><span class="gauge-limit-label" id="gaugeLimitLabel">Threshold —</span><span>100%</span></div>
+          </div>
+          <div class="sparkline">
+            <canvas id="probabilityCanvas" tabindex="0" role="img" aria-describedby="chartSummary chartHelp" aria-label="Recent fall probabilities by window"></canvas>
+            <span id="chartTip" aria-hidden="true" hidden></span>
+            <span id="chartEmpty" class="center">Waiting for predictions…</span>
+          </div>
+          <p id="chartSummary" class="chart-summary"></p>
+          <span class="sr-only" id="chartHelp">Use the left and right arrow keys to inspect a window. Home and End select the oldest and newest windows. Escape returns to live.</span>
+          <span class="sr-only" id="chartSelection" role="status" aria-atomic="true"></span>
+          <div class="legend">
+            <div class="range">
+              <span id="historyLabel">Recent windows</span>
+              <select id="historyLimit" aria-label="Maximum windows shown" title="Maximum windows shown">
+                <option value="10">Last 10</option>
+                <option value="30">Last 30</option>
+                <option value="80" selected>Last 80</option>
+              </select>
+            </div>
+            <div class="chart-key" aria-hidden="true">
+              <span class="key-above">At or above</span>
+              <span class="key-below">Below</span>
+              <span id="thresholdLabel">Threshold —</span>
+            </div>
+          </div>
         </div>
         <dl class="readouts">
           <div><dt>Event peak</dt><dd id="eventPeakValue">—</dd></div>
@@ -113,7 +152,8 @@
       </section>
     </div>
 
-    <section class="panel performance" aria-label="Latest pipeline metrics">
+    <section class="module performance" aria-labelledby="performanceTitle">
+      <h2 id="performanceTitle" class="sr-only">Latest pipeline metrics</h2>
       <dl>
         <div><dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16M8 4v6m8-1v6m-6-1v6"/></svg>Feature extraction</dt><dd id="featureLatency">—</dd></div>
         <div><dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6h12v12H6zM9 3v3m6-3v3m6 3h-3m3 6h-3m-3 6v-3m-6 3v-3m-6-3h3m-3-6h3M10 10h4v4h-4z"/></svg>Model execution</dt><dd id="modelLatency">—</dd></div>
@@ -125,18 +165,25 @@
     </section>
 
     <div class="details">
-      <section class="panel events" id="events" tabindex="-1">
-        <div class="panel-head">
-          <h2><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 16H5c2-2 2-4 2-7a5 5 0 0 1 10 0c0 3 0 5 2 7ZM10 20h4M12 4V2"/></svg>Confirmed events</h2>
-          <button id="refreshEventsBtn" type="button">
+      <section class="module events" id="events" tabindex="-1" aria-labelledby="eventsTitle">
+        <div class="module-head">
+          <h2 id="eventsTitle" class="placard">Confirmed events</h2>
+          <button id="refreshEventsBtn" class="button compact" type="button">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 7m1-13v6h-6"/></svg>Refresh
           </button>
         </div>
         <div class="event-tools">
-          <label><input id="pendingOnly" type="checkbox"> Pending only</label>
+          <label class="check"><input id="pendingOnly" type="checkbox"> Pending only</label>
           <small id="eventCount">Latest 50 events</small>
         </div>
         <p id="eventFeedback" role="status"></p>
+        <div id="eventsError" class="fault" role="alert" hidden>
+          <div>
+            <strong class="placard">Event queue unavailable</strong>
+            <p id="eventsErrorText">The list could not be loaded from the backend. Check that it is running, then retry.</p>
+          </div>
+          <button id="retryEvents" class="button compact" type="button">Retry</button>
+        </div>
         <div class="table-shell">
           <table aria-label="Most recent confirmed events">
             <thead><tr><th>Event ID</th><th>Confirmed</th><th>Peak</th><th>Review</th><th>Action</th></tr></thead>
@@ -144,19 +191,15 @@
           </table>
           <p id="eventsEmpty">Loading events…</p>
         </div>
+        <p class="module-note">Open an event to see its evidence, then acknowledge or dismiss it there.</p>
       </section>
-      <section class="panel health">
-        <div class="panel-head">
-          <h2><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h1m-1 10h1"/></svg>Pipeline health</h2>
-          <a href="/metrics" target="_blank" rel="noopener noreferrer">Metrics
+      <section class="module health" aria-labelledby="healthTitle">
+        <div class="module-head">
+          <h2 id="healthTitle" class="placard">Pipeline health</h2>
+          <a class="docs-link" href="/metrics" target="_blank" rel="noopener noreferrer">Metrics
             <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 15 15 5M5 5h10v10"/></svg>
           </a>
         </div>
-        <dl class="readouts services">
-          <div><dt>Backend</dt><dd id="readyValue" class="status">—</dd></div>
-          <div><dt>Inference</dt><dd id="inferenceReadyValue" class="status">—</dd></div>
-          <div><dt>Events</dt><dd id="eventReadyValue" class="status">—</dd></div>
-        </dl>
         <table aria-label="Pipeline queue depths and cumulative drops">
           <thead><tr><th>Queue</th><th>Depth</th><th>Drops</th></tr></thead>
           <tbody>
@@ -170,26 +213,28 @@
       </section>
     </div>
     <dialog id="eventDetail" aria-labelledby="detailTitle">
-      <div class="panel-head">
-        <h2 id="detailTitle">Event review</h2>
-        <button id="closeDetail" type="button" aria-label="Close event review" autofocus>
+      <div class="module-head">
+        <h2 id="detailTitle" class="placard">Event review</h2>
+        <button id="closeDetail" class="icon-button" type="button" aria-label="Close event review" autofocus>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
         </button>
       </div>
-      <code id="detailId"></code>
-      <div class="detail-summary">
-        <div><small>Peak probability</small><strong id="detailPeak">—</strong></div>
-        <span id="detailState" class="pill status"></span>
-      </div>
-      <dl class="facts" id="detailFacts"></dl>
-      <p class="caution">Dismissal keeps the record. If the event is active, dismissal also closes it and starts the cooldown.</p>
-      <p id="detailFeedback" role="status"></p>
-      <div class="dialog-actions">
-        <button id="dismissEvent" type="button">Dismiss event</button>
-        <button id="confirmEvent" type="button" class="primary">Acknowledge</button>
+      <div class="dialog-body">
+        <code id="detailId"></code>
+        <div class="detail-summary">
+          <div><small>Peak probability</small><strong id="detailPeak">—</strong></div>
+          <span id="detailState" class="pill status"></span>
+        </div>
+        <dl class="facts" id="detailFacts"></dl>
+        <p class="caution">Acknowledging saves the review decision locally. Dismissal keeps the record. If the event is active, dismissal also closes it and starts the cooldown.</p>
+        <p id="detailFeedback" role="status"></p>
+        <div class="dialog-actions">
+          <button id="dismissEvent" class="button" type="button">Dismiss event</button>
+          <button id="confirmEvent" type="button" class="button primary">Acknowledge</button>
+        </div>
       </div>
     </dialog>
-    <footer>PoseGuard <span>·</span> Research prototype <span>·</span> Review predictions before acting.</footer>
   </main>
+  <footer class="wrap">PoseGuard <span aria-hidden="true">·</span> Research prototype <span aria-hidden="true">·</span> Review predictions before acting.</footer>
 </body>
 </html>

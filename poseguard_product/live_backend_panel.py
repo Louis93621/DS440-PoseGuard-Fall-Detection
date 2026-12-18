@@ -1,5 +1,6 @@
 """Manual snapshots and event review for the local PoseGuard service."""
 
+import re
 from datetime import datetime
 from urllib.parse import urlsplit
 
@@ -33,6 +34,39 @@ def private_snapshot(value):
     return value
 
 
+REVIEW_STATES = {"PENDING": "Pending review", "ACKNOWLEDGED": "Acknowledged", "DISMISSED": "Dismissed"}
+PUBLIC_LABEL = re.compile(r"[\w. +:-]{1,96}")
+DIGEST = re.compile(r"[a-fA-F0-9]{64}")
+
+
+def public(value):
+    return value if isinstance(value, str) and PUBLIC_LABEL.fullmatch(value) else "—"
+
+
+def count(value):
+    return f"{value:,}" if isinstance(value, int) and not isinstance(value, bool) else "—"
+
+
+def evidence(event):
+    """The same facts the Reviewer console shows before a decision."""
+    info = event.get("metadata") or {}
+    digest = info.get("model_sha256")
+    return [
+        ("Event ID", event.get("event_id")),
+        ("Camera", public(event.get("camera_id"))),
+        ("First evidence", timestamp(event.get("first_seen_ts_ms"))),
+        ("Confirmed", timestamp(event.get("confirmed_at_ts_ms"))),
+        ("Closed", timestamp(event.get("closed_at_ts_ms"))),
+        ("Peak probability", probability(event.get("peak_probability"))),
+        ("Positive windows", count(event.get("positive_windows"))),
+        ("Threshold", probability(event.get("threshold"))),
+        ("Model version", public(info.get("model_version"))),
+        ("Runtime", public(info.get("runtime"))),
+        ("SHA-256", digest if isinstance(digest, str) and DIGEST.fullmatch(digest) else "—"),
+        ("Review", REVIEW_STATES.get(event.get("ack_status"), "—")),
+    ]
+
+
 def render_events(client, events):
     section("Confirmed events", f"{len(events)} recent")
     if not events:
@@ -43,29 +77,58 @@ def render_events(client, events):
             "Event": event["event_id"],
             "Confirmed": timestamp(event.get("confirmed_at_ts_ms")),
             "Peak": probability(event.get("peak_probability")),
-            "Review": event.get("ack_status", "—").title(),
+            "Review": REVIEW_STATES.get(event.get("ack_status"), "—"),
         }
         for event in events
     ]
     st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
     options = {item["event_id"]: item for item in events}
     selected = st.selectbox("Review event", list(options))
-    current = options[selected].get("ack_status")
+    event = options[selected]
+    current = event.get("ack_status")
+    # Every decision goes through the evidence: the facts come first, then the actions.
+    section("Evidence", REVIEW_STATES.get(current, "—"))
+    facts(evidence(event))
+    if current == "DISMISSED":
+        st.caption("This event was dismissed. The record is kept.")
+        return
+    notice(
+        "Review",
+        "Acknowledging saves the review decision locally. Dismissal keeps the record. "
+        "If the event is active, dismissal also closes it and starts the cooldown.",
+    )
+    # Dismissal takes a second, explicit step, as in the Reviewer console.
+    confirming = st.session_state.get("pg_dismiss_confirm") == selected
     ack, dismiss = st.columns(2)
     try:
         if ack.button(
             "Acknowledge",
             type="primary",
-            disabled=current != "PENDING",
+            disabled=current != "PENDING" or confirming,
             use_container_width=True,
         ):
             client.ack_event(selected)
             st.rerun()
-        if dismiss.button(
-            "Dismiss", disabled=current == "DISMISSED", use_container_width=True
-        ):
-            client.dismiss_event(selected)
-            st.rerun()
+        if not confirming:
+            if dismiss.button("Dismiss", use_container_width=True, key="pg_dismiss"):
+                st.session_state["pg_dismiss_confirm"] = selected
+                st.rerun()
+        else:
+            notice(
+                "Confirm dismissal",
+                f"Dismiss {selected}? Select Confirm dismissal to continue, or Cancel to keep it open.",
+                "warning",
+            )
+            confirm, cancel = st.columns(2)
+            if confirm.button(
+                "Confirm dismissal", use_container_width=True, key="pg_dismiss_confirmed"
+            ):
+                st.session_state.pop("pg_dismiss_confirm", None)
+                client.dismiss_event(selected)
+                st.rerun()
+            if cancel.button("Cancel", use_container_width=True, key="pg_dismiss_cancel"):
+                st.session_state.pop("pg_dismiss_confirm", None)
+                st.rerun()
     except BackendRequestError:
         notice("Update failed", "Refresh the snapshot and try again.", "warning")
 
@@ -80,9 +143,11 @@ def render_live_backend_panel():
             "Backend URL", value="http://127.0.0.1:8010", key="pg_backend_base_url"
         ).strip()
         limit = st.slider("Recent events", 10, 100, 25, 5, key="pg_backend_event_limit")
-        st.button("Refresh snapshot", type="primary", use_container_width=True)
+        st.button(
+            "Refresh snapshot", type="primary", use_container_width=True, key="pg_refresh"
+        )
         st.caption(
-            "Snapshots update on request. Open the reviewer to follow the stream continuously."
+            "Snapshots update on request. Open the Reviewer console to follow the stream continuously."
         )
         show_json = st.toggle("Show diagnostic JSON", key="pg_backend_show_raw")
     with right, st.container(border=True, key="live_panel"):
@@ -101,7 +166,7 @@ def render_live_backend_panel():
         except (BackendRequestError, ValueError):
             with banner.container():
                 title("Live review", "Disconnected", "warning", [])
-            section("Connect to the reviewer")
+            section("Connect to the backend")
             notice(
                 "Backend unavailable",
                 "Check the address and start the local API. Then refresh this snapshot.",
@@ -119,7 +184,7 @@ def render_live_backend_panel():
             return
 
         left.link_button(
-            "Open live reviewer",
+            "Open Reviewer console",
             client.base_url + "/reviewer/",
             icon=":material/open_in_new:",
             use_container_width=True,
