@@ -1,230 +1,234 @@
-:root {
-  --ink: #f4f6ff;
-  --ice: #85e6ff;
-  --muted: #a5b3ce;
-  --stroke: #2a354b;
-  --soft: #0a1120;
-  --pg-mono: "IBM Plex Mono", ui-monospace, monospace;
+/* PoseGuard Analysis console: the instrument panel.
+   Colours and fonts for Streamlit's own widgets come from .streamlit/config.toml. This sheet styles only the
+   console's own .pg-* markup and the keyed containers (.st-key-*), and never hides Streamlit's header,
+   running indicator or menu. Tokens follow the theme Streamlit applies: light-dark() picks the day panel when
+   a reader switches the app to a light theme. */
+.stApp {
+  /* Shared tokens (identical names and values on the project page and the Reviewer console). */
+  --pg-panel: light-dark(#e7e8ea, #111315);
+  --pg-panel-deep: light-dark(#d9dbde, #0c0e10);
+  --pg-module: light-dark(#f3f3f4, #1a1d21);
+  --pg-module-raised: light-dark(#fafafa, #212429);
+  --pg-seam-dark: light-dark(#b9bcc1, #050607);
+  --pg-seam-light: light-dark(#ffffff, #2c3036);
+  --pg-rule: light-dark(#c4c7cc, #2c3036);
+  --pg-control-edge: light-dark(#6f747a, #767b82);
+  --pg-ink: light-dark(#1d1f22, #e8e6e1);
+  --pg-muted: light-dark(#4f5359, #a9aaa5);
+  --pg-dim: light-dark(#575b61, #8e908c);
+  --pg-copy: light-dark(#1d1f22, #cfcdc7);
+  --pg-amber: #ffb000;
+  --pg-red: #ff453a;
+  --pg-green: #3ddc84;
+  --pg-amber-text: light-dark(#7d5200, #ffb000);
+  --pg-red-text: light-dark(#b42318, #ff453a);
+  --pg-green-text: light-dark(#146536, #3ddc84);
+  --pg-on-amber: #1a1200;
+  --pg-on-red: #1a0503;
+  --pg-lamp-off: #2e3135;
+  --pg-viewport: #0c0e10;
+  --pg-graticule: rgb(232 230 225 / .055);
+  --pg-bone: #ece8df;
+  --pg-steel: #8f9aa3;
+  --pg-ghost: #6d7277;
+  --pg-action: light-dark(#1d1f22, #ece8df);
+  --pg-action-hover: light-dark(#000000, #ffffff);
+  --pg-action-ink: light-dark(#f3f3f4, #111315);
+  --pg-focus: light-dark(#1d1f22, #e8e6e1);
+  --pg-font: B612, "Segoe UI", sans-serif;
+  --pg-mono: "B612 Mono", ui-monospace, monospace;
   --pg-display: "Barlow Condensed", "Arial Narrow", sans-serif;
-  --pg-font: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+  --pg-numeric: B612, "Segoe UI", sans-serif;
+  --pg-code: Menlo, Consolas, "Liberation Mono", "DejaVu Sans Mono", monospace;
+  background:
+    radial-gradient(110% 50% at 70% -10%, light-dark(rgb(255 255 255 / .55), rgb(232 230 225 / .05)), transparent 62%),
+    repeating-linear-gradient(90deg, light-dark(rgb(255 255 255 / .22), rgb(255 255 255 / .014)) 0 1px, transparent 1px 3px),
+    repeating-linear-gradient(0deg, light-dark(rgb(0 0 0 / .018), rgb(0 0 0 / .14)) 0 1px, transparent 1px 2px),
+    var(--pg-panel);
+  font-variant-numeric: tabular-nums;
 }
-.stApp, .stApp [data-testid="stMain"] { background: #080d19; color: var(--ink); font-family: var(--pg-font); color-scheme: dark }
-[data-testid="stHeader"], [data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"], [data-testid="stToolbar"], [data-testid="stDecoration"], #MainMenu { display: none }
-.stApp .block-container { max-width: 1380px; width: 94%; padding: 0 1rem 1rem; margin: 0 auto }
-.stApp :is(h1,h2,h3,p,label,button,input,small,div[data-baseweb="select"]) { font-family: var(--pg-font) }
-.stApp :is(h1,h2,h3) { padding: 0; margin: 0; color: var(--ink); letter-spacing: -.025em }
-.stApp [data-testid="stHtml"] { font-size: 14px; color: var(--ink); font-variant-numeric: tabular-nums }
-.stApp [data-testid="stVerticalBlock"] { gap: .85rem }
-.stApp [data-testid="stElementContainer"]:has(style:only-child) { display: none }
-.stApp .st-key-masthead {
-  padding: 16px 0;
-  border-bottom: 1px solid var(--stroke);
-}
-.pg-brand, .pg-title, .pg-heading, .pg-section, .pg-status { display: flex; align-items: center; gap: 10px }
-.pg-brand { color: var(--ink); font: 600 23px var(--pg-display); letter-spacing: .025em }
-.pg-brand span { padding-left: 18px; margin-left: 8px; border-left: 1px solid var(--stroke); font: 400 14px var(--pg-font); color: var(--muted); letter-spacing: 0 }
-.stApp .st-key-masthead [data-testid="stHorizontalBlock"] { flex-wrap: nowrap; align-items: center }
-.stApp .st-key-masthead [data-testid="stColumn"] { flex: 1 1 auto; min-width: 0; width: auto }
-.stApp .st-key-masthead [data-testid="stColumn"]:last-child { flex: 0 0 auto; min-width: max-content }
-.stApp .st-key-masthead a, .stApp .st-key-masthead a p { color: var(--ice); font-weight: 600; font-size: 14px }
-.stApp .st-key-masthead a:hover { background: #1b2540 }
-.pg-title, .pg-section { justify-content: space-between; flex-wrap: wrap }
-.pg-title { margin: 9px 0 6px; gap: 16px }
-.stApp .pg-title h1 { font: 600 clamp(30px, 3vw, 38px)/1.1 var(--pg-display); letter-spacing: .01em; text-transform: uppercase }
-.pg-heading { flex-wrap: wrap; gap: 13px }
-.pg-status { gap: 7px; font: 400 11px var(--pg-mono); letter-spacing: .06em; text-transform: uppercase; white-space: nowrap }
-.pg-status::before { content: ""; width: 7px; height: 7px; background: currentColor }
-.good { color: var(--ice) }
-.warning { color: #ffce8c }
-.danger { color: #ff748d }
-.pg-notice.warning { background: #302437 }
-.pg-notice.danger { background: #39192c }
-.pg-section { min-height: 26px }
-.pg-section h2 { font-size: 18px; font-weight: 600; letter-spacing: -.015em; line-height: 1.4 }
-.pg-section small, .pg-note, .pg-footer { color: var(--muted); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere }
-.stApp .pg-section small, .pg-readouts dt { font: 400 11px/1.4 var(--pg-mono); letter-spacing: .055em; text-transform: uppercase }
-.pg-footer { text-align: center; padding: 10px 0 }
-.pg-footer span { margin-inline: 6px }
-.pg-readouts, .pg-facts { margin: 0; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0,1fr); gap: 10px }
-.pg-readouts div { min-width: 0 }
-.pg-readouts dt, .pg-facts dt { color: var(--muted) }
-.pg-readouts dd, .pg-facts dd { color: var(--ink); font: 400 15px/1.5 var(--pg-mono); overflow-wrap: anywhere; margin: 3px 0 0 }
-.pg-meta { display: flex; gap: 0; flex-wrap: wrap }
-.pg-meta div + div { border-left: 1px solid #2a354b; padding-left: 20px; margin-left: 20px }
-.pg-meta dd { font-size: 13px; margin-top: 2px }
-.pg-facts { grid-auto-flow: row; gap: 0 }
-.pg-facts div { display: flex; justify-content: space-between; align-items: center; padding: 9px 0; gap: 12px }
-.pg-facts div + div { border-top: 1px solid var(--stroke) }
-.pg-facts dd { margin: 0; text-align: right; font-size: 13px }
-.pg-strip { background: var(--soft); border: 1px solid var(--stroke); border-radius: 5px; padding: 14px 16px }
-.pg-strip dd { font-size: 18px }
-.pg-notice { padding: 14px 16px; font-size: 13px; line-height: 1.55; border-radius: 4px }
-.pg-notice strong { display: block; font-size: 14px; margin-bottom: 2px; overflow-wrap: anywhere }
-.pg-notice:not(.warning,.good,.danger) { background: var(--soft); color: var(--muted) }
+.stApp .block-container { max-width: 1380px; padding-top: 1rem; padding-bottom: 1rem }
+/* Streamlit's header (menu and running indicator) is fixed and 60 px tall: the masthead starts below it. */
+.stApp .stMain .block-container { padding-top: calc(60px + 16px) }
+.stApp .stAppHeader { background: var(--pg-panel); box-shadow: 0 1px 0 var(--pg-seam-dark) }
+/* The theme's coloured stripe is decoration; a seam keeps the panel quiet in either theme. */
+.stApp .stDecoration { background: var(--pg-seam-dark) }
 
-/* Pose coordinates stay in SVG space. The rulers are screen references only. */
+/* Streamlit widgets in either theme. The pinned dark theme in .streamlit/config.toml already sets these; the rules
+   repeat them with the shared tokens so Streamlit's Light theme becomes the day panel instead of its red preset. */
+.stApp :is(p, li, label, input, textarea, button, summary, [role="option"], [data-baseweb="select"] div) { font-family: var(--pg-font) }
+.stApp :is(code, pre, pre *) { font-family: var(--pg-code) }
+.stApp :is([data-baseweb="select"] > div, [data-baseweb="input"], [data-baseweb="textarea"]) { border: 1px solid var(--pg-control-edge); background-color: var(--pg-panel-deep) }
+.stApp :is([data-baseweb="select"] > div, [data-baseweb="input"], [data-baseweb="textarea"]):focus-within { border-color: var(--pg-ink) }
+.stApp :is(.stButton, .stDownloadButton, .stLinkButton, .stFormSubmitButton) :is(button, a):not([kind="primary"]) { border: 1px solid var(--pg-control-edge); color: var(--pg-ink); background: var(--pg-module) }
+.stApp :is(.stButton, .stDownloadButton, .stLinkButton) :is(button, a):not([kind="primary"]):hover { border-color: var(--pg-ink); background: var(--pg-module-raised) }
+.stApp button[kind="primary"] { color: var(--pg-action-ink); background: var(--pg-action); border: 1px solid var(--pg-action) }
+.stApp button[kind="primary"] p { color: var(--pg-action-ink); font-weight: 700 }
+.stApp button[kind="primary"]:hover:not(:disabled) { background: var(--pg-action-hover) }
+.stApp :is(.stButton, .stDownloadButton, .stFormSubmitButton) button:disabled, .stApp :is(.stButton, .stDownloadButton, .stFormSubmitButton) button:disabled p { color: var(--pg-dim); background: transparent; border-color: var(--pg-rule); cursor: not-allowed }
+/* Text Streamlit draws outside paragraphs (notices, captions, html blocks) uses the panel face in either theme. */
+.stApp :is(.stMain, .stHtml, .stMarkdown, .stCaption) { font-family: var(--pg-font) }
+/* Selected tab: ink text over an ink underline (red is reserved for a confirmed fall). */
+.stApp [role="tab"][aria-selected="true"], .stApp [role="tab"][aria-selected="true"] p { color: var(--pg-ink) }
+.stApp [role="tab"] p { font: 600 14px/1.2 var(--pg-display); letter-spacing: .12em; text-transform: uppercase }
+.stApp [data-baseweb="tab-highlight"] { background-color: var(--pg-ink) }
+.stApp [data-baseweb="tab-border"] { background-color: var(--pg-rule) }
+/* Sliders and switches carry the theme's accent; greyscale keeps them neutral in both themes. */
+.stApp :is(.stSlider [data-baseweb="slider"], .stCheckbox label[data-baseweb="checkbox"] > div:first-child) { filter: grayscale(1) }
+.stApp .stExpander details { border-color: var(--pg-control-edge) }
+
+/* Masthead ------------------------------------------------------------------ */
+.stApp .st-key-masthead { padding: 4px 0 14px; border-bottom: 1px solid var(--pg-seam-dark); box-shadow: 0 1px 0 var(--pg-seam-light) }
+.pg-brand { display: flex; align-items: center; gap: 11px; min-height: 44px; color: var(--pg-ink); font: 600 24px/1 var(--pg-display); letter-spacing: .1em; text-transform: uppercase }
+.pg-brand svg { flex: none }
+.pg-brand span { padding-left: 14px; margin-left: 4px; border-left: 1px solid var(--pg-rule); font: 600 14px/1.1 var(--pg-display); letter-spacing: .14em; color: var(--pg-muted) }
+.stApp .st-key-masthead a { min-height: 44px; border: 1px solid var(--pg-control-edge); border-radius: 2px; padding-inline: 12px }
+.stApp .st-key-masthead a:hover { border-color: var(--pg-ink) }
+.stApp .st-key-masthead a p { font: 600 14px/1 var(--pg-display); letter-spacing: .12em; text-transform: uppercase }
+
+/* Page title and sections ------------------------------------------------------ */
+.pg-title, .pg-heading, .pg-section { display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap }
+.pg-title { justify-content: space-between; align-items: flex-end; margin: 8px 0 4px }
+.pg-title h1 { margin: 0; padding: 0; color: var(--pg-ink); font: 600 clamp(32px, 3.4vw, 46px)/.95 var(--pg-display); letter-spacing: .02em; text-transform: uppercase }
+.pg-section { justify-content: space-between; min-height: 30px; padding-bottom: 6px; border-bottom: 1px solid var(--pg-rule) }
+.pg-section h2 { margin: 0; padding: 0; color: var(--pg-ink); font: 600 14px/1.2 var(--pg-display); letter-spacing: .14em; text-transform: uppercase }
+.pg-section small { font: 400 12px/1.4 var(--pg-numeric); color: var(--pg-muted); overflow-wrap: anywhere }
+/* Status: lamp plus word, so a state never depends on colour. */
+.pg-status { display: inline-flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--pg-rule); border-radius: 2px; background: var(--pg-panel-deep); font: 400 12px/1.2 var(--pg-mono); color: var(--pg-muted); white-space: nowrap }
+.pg-status::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--pg-lamp-off); box-shadow: inset 0 0 0 1px rgb(0 0 0 / .55) }
+.pg-status.good { color: var(--pg-ink) }
+.pg-status.good::before { background: var(--pg-green) }
+.pg-status.warning { color: var(--pg-amber-text); border-color: var(--pg-amber) }
+.pg-status.warning::before { background: var(--pg-amber) }
+.pg-status.danger { color: var(--pg-on-red); background: var(--pg-red); border-color: var(--pg-red); font-weight: 700 }
+.pg-status.danger::before { background: var(--pg-on-red); box-shadow: none }
+
+/* Readouts: placard labels over values in recessed wells. */
+.pg-readouts { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 1px; margin: 0; background: var(--pg-seam-dark); border: 1px solid var(--pg-seam-dark) }
+.pg-readouts div { min-width: 0; padding: 9px 11px 10px; background: var(--pg-panel-deep) }
+.pg-readouts dt, .pg-facts dt { font: 600 12px/1.2 var(--pg-display); letter-spacing: .12em; text-transform: uppercase; color: var(--pg-dim) }
+.pg-readouts dd, .pg-facts dd { margin: 4px 0 0; color: var(--pg-ink); font: 400 15px/1.3 var(--pg-numeric); overflow-wrap: anywhere }
+.pg-strip div { padding-block: 12px 13px }
+.pg-strip dd { font-size: 20px; font-weight: 700 }
+.pg-meta { display: flex; background: none; border: 0 }
+.pg-meta div { padding: 0 18px; background: none; border-left: 1px solid var(--pg-rule) }
+.pg-meta div:first-child { padding-left: 0; border: 0 }
+.pg-meta dd { font-size: 14px }
+.pg-facts { display: grid; margin: 0; border-top: 1px solid var(--pg-rule) }
+.pg-facts div { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 9px 0; border-bottom: 1px solid var(--pg-rule) }
+.pg-facts dt { flex: none }
+.pg-facts dd { min-width: 0; margin: 0; text-align: right; font-size: 13px }
+.pg-note, .pg-footer { font-size: 12px; line-height: 1.45; color: var(--pg-muted) }
+.pg-footer { padding: 14px 0 4px; text-align: center }
+.pg-footer span { margin-inline: 6px }
+/* Notices: a seam on the left in the colour of the signal, and words that say it. */
+.pg-notice { padding: 11px 14px; border: 1px solid var(--pg-seam-dark); border-left: 3px solid var(--pg-control-edge); background: var(--pg-panel-deep); font-size: 13px; line-height: 1.5; color: var(--pg-muted) }
+.pg-notice strong { display: block; margin-bottom: 2px; font: 600 13px/1.3 var(--pg-display); letter-spacing: .12em; text-transform: uppercase; color: var(--pg-ink); overflow-wrap: anywhere }
+.pg-notice.warning { border-left-color: var(--pg-amber) }
+.pg-notice.warning strong { color: var(--pg-amber-text) }
+.pg-notice.danger { border-left-color: var(--pg-red) }
+.pg-notice.danger strong { color: var(--pg-red-text) }
+.pg-notice.good { border-left-color: var(--pg-green) }
+
+/* Panels: the keyed containers become raised modules with paired seams. */
+/* The bordered frame Streamlit draws around a keyed container is its grandparent; :has() reaches it without
+   relying on internal test ids, and Streamlit keeps sizing the contents. */
+.stApp div:has(> div > :is(.st-key-source_panel, .st-key-stage, .st-key-connection, .st-key-live_panel)) {
+  padding: clamp(14px, 1.5vw, 20px);
+  border: 1px solid var(--pg-seam-dark);
+  border-radius: 3px;
+  background: linear-gradient(180deg, rgb(255 255 255 / .022), transparent 120px), var(--pg-module);
+  box-shadow: inset 0 1px 0 var(--pg-seam-light), 0 1px 0 rgb(255 255 255 / .03);
+}
+/* The source choice reads as a segmented switch. Radio inputs stay native for keyboard use. */
+.stApp .st-key-pg_source_mode [role="radiogroup"] { display: flex; flex-wrap: nowrap; gap: 2px; padding: 2px; border: 1px solid var(--pg-control-edge); border-radius: 2px; background: var(--pg-panel-deep) }
+.stApp .st-key-pg_source_mode label { position: relative; flex: 1; justify-content: center; min-height: 40px; margin: 0; padding: 0 6px; border-radius: 1px; white-space: nowrap }
+.stApp .st-key-pg_source_mode label p { font-weight: 400 }
+.stApp .st-key-pg_source_mode label > div:first-child { position: absolute; opacity: 0; pointer-events: none }
+.stApp .st-key-pg_source_mode label:has(input:checked) { background: var(--pg-action) }
+.stApp .st-key-pg_source_mode label:has(input:checked) p { color: var(--pg-action-ink); font-weight: 700 }
+.stApp .st-key-pg_source_mode label:has(input:focus-visible) { outline: 2px solid var(--pg-focus); outline-offset: 2px }
+/* Primary actions are inverted bone with dark text. */
+.stApp :is(.st-key-pg_run, .st-key-pg_refresh), .stApp :is(.st-key-pg_run, .st-key-pg_refresh) * { max-width: 100% }
+.stApp :is(.st-key-pg_run, .st-key-pg_refresh) button { min-height: 46px; color: var(--pg-action-ink); background: var(--pg-action); border-color: var(--pg-action) }
+.stApp :is(.st-key-pg_run, .st-key-pg_refresh) button p { color: var(--pg-action-ink); font-weight: 700 }
+
+/* Motion plate: pose coordinates stay in SVG space; the graticule and scales are screen references. */
 .pg-pose {
   position: relative;
-  overflow: hidden;
-  border: 1px solid var(--stroke);
-  border-radius: 4px;
   display: grid;
   place-items: center;
   height: clamp(300px, 30vw, 403px);
-  color: #d9e5fa;
-  background-color: #080d19;
-  background-image: linear-gradient(#172034 1px,transparent 1px),
-                    linear-gradient(90deg,#172034 1px,transparent 1px);
-  background-size: 36px 36px;
-  background-position: left top;
+  margin-bottom: 10px;
+  overflow: hidden;
+  border: 1px solid #050607;
+  color: #e8e6e1;
+  background:
+    linear-gradient(to right, var(--pg-graticule) 1px, transparent 1px) center / 32px 32px,
+    linear-gradient(to bottom, var(--pg-graticule) 1px, transparent 1px) center / 32px 32px,
+    radial-gradient(70% 70% at 50% 45%, #15171a, var(--pg-viewport));
+  box-shadow: inset 0 0 0 1px #202327, inset 0 12px 28px rgb(0 0 0 / .45);
+  color-scheme: dark;
 }
-.pg-axes { position: absolute; inset: 0; pointer-events: none }
-.pg-axes::before, .pg-axes::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background-position: left top;
-}
+.pg-axes, .pg-axes::before, .pg-axes::after { position: absolute; inset: 0; pointer-events: none }
+.pg-axes::before, .pg-axes::after { content: "" }
 .pg-axes::before {
-  background-image: linear-gradient(#62718d 1px, transparent 1px), linear-gradient(#33415a 1px, transparent 1px);
-  background-size: 9px 36px, 4px 9px;
-  background-position: left top;
-  background-repeat: repeat-y;
+  background:
+    linear-gradient(to right, rgb(232 230 225 / .42) 1px, transparent 1px) center top / 32px 10px repeat-x,
+    linear-gradient(to right, rgb(232 230 225 / .22) 1px, transparent 1px) center top / 8px 5px repeat-x,
+    linear-gradient(to right, rgb(232 230 225 / .42) 1px, transparent 1px) center bottom / 32px 10px repeat-x,
+    linear-gradient(to right, rgb(232 230 225 / .22) 1px, transparent 1px) center bottom / 8px 5px repeat-x;
 }
 .pg-axes::after {
-  background-image: linear-gradient(90deg, #62718d 1px, transparent 1px), linear-gradient(90deg, #33415a 1px, transparent 1px);
-  background-size: 36px 9px, 9px 4px;
-  background-position: left bottom;
-  background-repeat: repeat-x;
+  background:
+    linear-gradient(to bottom, rgb(232 230 225 / .42) 1px, transparent 1px) left center / 10px 32px repeat-y,
+    linear-gradient(to bottom, rgb(232 230 225 / .22) 1px, transparent 1px) left center / 5px 8px repeat-y,
+    linear-gradient(to bottom, rgb(232 230 225 / .42) 1px, transparent 1px) right center / 10px 32px repeat-y,
+    linear-gradient(to bottom, rgb(232 230 225 / .22) 1px, transparent 1px) right center / 5px 8px repeat-y;
 }
-.pg-pose svg { width: 100%; height: 100%; position: absolute; inset: 0 }
-.pg-pose .pg-guide { font: 400 10px var(--pg-mono); letter-spacing: .04em }
-.stApp .pg-pose small, .pg-legend {
-  position: absolute;
-  font: 400 11px/1.4 var(--pg-mono);
-  text-transform: uppercase;
-  letter-spacing: .06em;
-  color: #b3c2de;
-}
-.stApp .pg-pose small { inset: 14px auto auto 19px }
-.stApp .pg-pose small + small { inset: 14px 16px auto auto; color: var(--ink) }
-.pg-legend { left: 19px; bottom: 17px; display: flex; gap: 15px; font-size: 10px }
-.pg-legend span { display: inline-flex; gap: 6px; align-items: center }
-.pg-legend span::before { content: ""; display: block; width: 14px; border-top: 2px solid var(--ice) }
-.pg-legend span:nth-child(2)::before { border-color: #a28eff }
-.pg-legend span:nth-child(3)::before { border-top: 2px dotted #99a9c7 }
+.pg-pose svg { position: absolute; inset: 0; width: 100%; height: 100% }
+.pg-pose > span { font: 400 13px var(--pg-font); color: #a9aaa5 }
+.pg-pose .pg-guide { font: 400 9px B612, sans-serif; letter-spacing: .06em }
+.pg-pose small, .pg-legend { position: absolute; font: 400 11px/1.4 "B612 Mono", monospace; letter-spacing: .02em; color: #a9aaa5 }
+.pg-pose small { top: 16px; left: 20px }
+.pg-pose small + small { left: auto; right: 20px; font-family: B612, sans-serif; color: #e8e6e1 }
+.pg-legend { left: 20px; bottom: 16px; display: flex; flex-wrap: wrap; gap: 4px 14px; color: #8e908c }
+.pg-legend span { display: inline-flex; align-items: center; gap: 6px }
+.pg-legend span::before { content: ""; width: 16px; border-top: 2px solid #ece8df }
+.pg-legend span:nth-child(2)::before { border-top: 2px dashed #8f9aa3 }
+.pg-legend span:nth-child(3)::before { border-top: 1px solid #8c9095 }
 
-.stApp [data-testid="stVerticalBlockBorderWrapper"]:has(> div > :is(.st-key-source_panel,.st-key-stage,.st-key-connection,.st-key-live_panel)),
-.stApp :is(.st-key-source_panel,.st-key-stage,.st-key-connection,.st-key-live_panel) {
-  background: #0e1627;
-  border-radius: 6px;
-  border-color: var(--stroke) !important;
-}
-.stApp [data-testid="stVerticalBlockBorderWrapper"]:has(> div > :is(.st-key-source_panel,.st-key-stage,.st-key-connection,.st-key-live_panel)) {
-  padding: clamp(15px, 1.6vw, 24px) !important;
-}
-.stApp label p, .stApp [data-testid="stWidgetLabel"] p, .stApp button p, .stApp summary p { color: var(--ink); font-size: 13px; font-weight: 550 }
-.stApp [data-testid="stCaptionContainer"], .stApp [data-testid="stCaptionContainer"] p,
-.stApp [data-testid="stCaptionContainer"] * { color: var(--muted); font-size: 13px; opacity: 1 }
-.stApp [data-baseweb="select"] > div, .stApp [data-baseweb="input"], .stApp [data-baseweb="base-input"] { background: var(--soft); color: var(--ink); border-color: var(--stroke); border-radius: 4px }
-.stApp [data-baseweb="select"] [aria-selected], .stApp [data-baseweb="select"] [data-testid="stSelectboxVirtualDropdown"] { font-size: 14px }
-.stApp button, .stApp [data-testid="stLinkButton"] a { font-size: 14px; border-color: #344565; border-radius: 4px; color: var(--ice) }
-.stApp button:is(:hover,:focus-visible) { color: var(--ice); border-color: #85e6ff }
-.stApp button[kind="primary"] { color: white; background: #6846de; border-color: #7857ee; min-height: 43px }
-.stApp button[kind="primary"] p { color: white; font-size: 14px }
-.stApp .st-key-pg_source_mode [role="radiogroup"] { margin: 0; padding: 0; border-bottom: 1px solid var(--stroke); gap: 4px; flex-wrap: nowrap }
-.stApp .st-key-pg_source_mode label { flex: 1; padding: 9px 1px; border-bottom: 2px solid transparent; white-space: nowrap; margin: 0; justify-content: center }
-.stApp .st-key-pg_source_mode label > div:first-child { position: absolute; opacity: 0 }
-.stApp .st-key-pg_source_mode label:has(input:checked) { border-bottom-color: var(--ice) }
-.stApp .st-key-pg_source_mode label:has(input:checked) p { color: var(--ice); font-weight: 600 }
-.stApp .st-key-pg_source_mode label:focus-within { outline: 2px solid var(--ice) }
-.stApp [data-testid="stExpander"] details { background: #0e1627; border-color: var(--stroke); border-radius: 4px }
-.stApp [data-testid="stExpander"] summary:hover { background: var(--soft); color: var(--ice) }
-.stApp button[role="tab"][aria-selected="true"] p { color: var(--ice); font-weight: 700 }
-.stApp [data-testid="stTabs"] [role="tablist"] { gap: 19px }
-.stApp [data-testid="stTabs"] [role="tabpanel"] { padding-top: 14px }
-.stApp hr { margin: 3px 0; border-color: var(--stroke) }
-.stApp .pg-brand { margin-bottom: 14px; line-height: 1 }
-.stApp .pg-pose { margin-bottom: 11px }
-.stApp .stCaption p, .stApp [data-testid="stCaptionContainer"] { color: var(--muted) }
-.stApp .st-key-masthead a { margin-right: 4px; border-radius: 4px }
-.stApp [data-testid="stWidgetLabel"] { color: var(--ink) }
-.stApp [data-testid="stFileUploaderDropzone"] { background-color: var(--soft); border: 1px dashed #465879; border-radius: 4px; flex-wrap: wrap }
-.stApp [data-testid="stFileUploaderDropzone"] button { margin-top: 6px; }
-
-.stApp .st-key-masthead a span { color: var(--ice) }
-.stApp button:is([kind="secondary"],[kind="secondaryFormSubmit"]), .stApp [data-testid="stLinkButton"] a {
-  background: #16213b; border-color: #36476b; color: var(--ink)
-}
-.stApp button:hover:not([disabled]):not([kind="primary"]), .stApp [data-testid="stLinkButton"] a:hover { border-color: #8969e4; background-color: #232d4e }
-.stApp button[kind="primary"]:hover { background: #7857e8; border-color: #9786ec }
-.stApp button[disabled] { opacity: .48 }
-.stApp [data-testid="stExpander"] summary { color: var(--muted) }
-.stApp [data-testid="stExpander"] summary svg,
-.stApp [data-baseweb="select"] svg { color: var(--muted); fill: var(--muted) }
-.stApp [data-baseweb="input"] input, .stApp [data-testid="stTextInput"],
-.stApp [data-testid="stFileUploader"], .stApp [data-testid="stFileUploader"] small,
-.stApp [data-testid="stFileUploader"] svg, .stApp [data-testid="stFileUploader"] span { color: var(--ink); -webkit-text-fill-color: currentColor }
-.stApp input::placeholder { color: #899aba; opacity: 1 }
-.stApp [data-baseweb="select"] > div:focus-within,
-.stApp [data-baseweb="input"]:focus-within { border-color: #9774f8 }
-.stApp [data-baseweb="slider"] > div:first-child > div:first-child { background: #384665 !important }
-.stApp [data-testid="stSliderTickBar"], .stApp [data-testid="stSliderTickBar"] div { color: var(--muted) }
-.stApp [data-baseweb="slider"] [role="slider"] { background: var(--ice) !important; border: 1px solid #172f56; border-radius: 2px }
-.stApp [data-testid="stSliderTickBar"] div, .stApp [data-testid="stSliderThumbValue"] { font: 400 12px var(--pg-mono) }
-.stApp [data-testid="stSliderThumbValue"] { color: var(--ice) }
-.stApp [data-baseweb="tab-border"] { background: #2a354b }
-.stApp [data-baseweb="tab-highlight"] { background: var(--ice) }
-.stApp [data-testid="stTabs"] [role="tab"] { color: var(--muted) }
-.stApp [data-testid="stTabs"] [role="tab"][aria-selected="false"] p { color: var(--muted) }
-.stApp [data-testid="stTabs"] [role="tablist"] { border-color: var(--stroke) }
-.stApp [data-baseweb="checkbox"] > div:first-child { background-color: #3c4c6b }
-.stApp [data-baseweb="checkbox"]:has(input:checked) > div:first-child { background-color: #6846de }
-[data-baseweb="popover"] [role="listbox"], [data-baseweb="popover"] [role="option"], [data-baseweb="popover"] [role="listbox"] div,
-[data-baseweb="popover"] [data-testid="stSelectboxVirtualDropdown"] { background: #141e37; color: var(--ink) }
-[data-baseweb="popover"] [role="option"]:hover, [data-baseweb="popover"] [role="option"]:hover * { background: #272951 }
-.stApp [data-testid="stCode"] pre { background: #080d19; color: #b1cfff; border: 1px solid var(--stroke) }
-.stApp [data-testid="stCode"] pre span { color: #bddaff !important }
-/* Canvas tables and JSON inherit the browser theme independently. */
-@media (prefers-color-scheme: light) {
-  .stApp [data-testid="stDataFrame"], .stApp [data-testid="stJson"] { filter: invert(1) hue-rotate(180deg) contrast(.88) brightness(1.05) }
-}
-
-.stApp [data-testid="stLinkButton"] a { font: 600 14px var(--pg-font); color: var(--ice) }
-.stApp [data-testid="stLinkButton"] a span { color: var(--ice) }
-
-@media (max-width: 1000px) {
-  .stApp .block-container { width: 97%; padding-inline: 12px }
-  .pg-meta div + div { padding-left: 13px; margin-left: 13px }
-  .pg-pose { height: 290px }
-  .pg-strip dd { font-size: 15px }
-}
+/* Narrow screens: the panels stack, and the results stage comes first so a run is answered where it was started. */
 @media (max-width: 840px) {
-  .stApp .st-key-analysis_layout > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:has(.st-key-stage) { order: -1 }
-  .stApp .st-key-analysis_layout > [data-testid="stHorizontalBlock"] { flex-wrap: wrap }
-  .stApp .st-key-analysis_layout > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] { flex: 1 1 100%; width: 100%; min-width: 100% }
+  .stApp .st-key-analysis_layout > .stHorizontalBlock { flex-wrap: wrap }
+  .stApp .st-key-analysis_layout > .stHorizontalBlock > .stColumn { flex: 1 1 100%; width: 100%; min-width: 100% }
+  .stApp .st-key-analysis_layout > .stHorizontalBlock > .stColumn:has(.st-key-stage) { order: -1 }
+}
+/* Touch: every control reaches 44 px, including Streamlit's own buttons, tabs, fields and the header menu. */
+@media (pointer: coarse), (max-width: 650px) {
+  .stApp :is(button, [role="tab"], .st-key-pg_source_mode label, .st-key-masthead a, .stLinkButton a, summary) { min-height: 44px }
+  .stApp :is([data-baseweb="select"] > div, [data-baseweb="input"]) { min-height: 44px }
+  .stApp .stMainMenu button { min-width: 44px }
+  .stApp .stCheckbox label { min-height: 44px; align-items: center }
+  /* The slider track takes taps along its whole length; extra height makes the strip 44 px tall. */
+  .stApp .stSlider [data-baseweb="slider"] > div:first-child { padding-block: 10px }
 }
 @media (max-width: 650px) {
-  .stApp .st-key-source_panel [data-testid="stHorizontalBlock"] { flex-wrap: nowrap; gap: 9px }
-  .stApp .st-key-source_panel [data-testid="stColumn"] { min-width: 0; flex: 1 1 0; width: 50% }
-  .pg-brand { font-size: 21px; gap: 7px }
-  .pg-brand img { width: 29px; height: 29px }
+  .stApp div:has(> div > :is(.st-key-source_panel, .st-key-stage, .st-key-connection, .st-key-live_panel)) { padding: 12px }
+  .pg-brand { font-size: 21px; gap: 8px }
+  .pg-brand svg { width: 26px; height: 25px }
   .pg-brand span { display: none }
-  .pg-heading { gap: 8px }
-  .pg-readouts { grid-template-columns: repeat(2,minmax(0,1fr)); grid-auto-flow: row }
-  .pg-meta { width: 100%; display: flex; justify-content: space-between; gap: 6px }
-  .pg-meta div + div { border: 0; padding-left: 0; margin-left: 0 }
-  .pg-meta dt { font-size: 10px }
-  .pg-meta dd { font-size: 12px }
-  .pg-pose { height: 230px }
+  .stApp [role="tab"] p { font-size: 13px; letter-spacing: .06em }
+  .pg-readouts { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .pg-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; width: 100% }
+  .pg-meta div, .pg-meta div:first-child { padding: 0; border: 0 }
+  .pg-pose { height: 250px }
   .pg-pose .pg-guide { display: none }
-  .pg-pose svg { height: 82%; inset: 8% 0 auto }
-  .stApp .pg-pose small { inset: 7px auto auto 13px; font-size: 10px }
-  .stApp .pg-pose small + small { inset: 7px 8px auto auto }
-  .pg-legend { left: 13px; bottom: 11px; gap: 12px; font-size: 9px }
-  .stApp [data-testid="stTabs"] [role="tablist"] { gap: 13px }
+  .pg-pose svg { height: 80%; inset: 10% 0 auto }
+  .pg-pose small { top: 14px; left: 16px }
+  .pg-pose small + small { right: 16px }
+  .pg-legend { left: 16px; bottom: 14px; font-size: 10px }
 }
-@media (max-width: 500px) {
-  .stApp [data-testid="stTabs"] [role="tablist"] { gap: 8px; justify-content: space-between; flex-wrap: wrap }
-  .stApp [data-testid="stTabs"] button p { font-size: 12px }
+@media (prefers-reduced-motion: reduce) {
+  .stApp *, .stApp *::before, .stApp *::after { animation: none !important; transition: none !important }
 }

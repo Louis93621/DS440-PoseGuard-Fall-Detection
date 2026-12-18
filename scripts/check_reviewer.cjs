@@ -18,16 +18,18 @@ async function checkTimeline(browser, endpoint, errors) {
     event_manager: {current_event: {peak_probability: .6}},
   };
   let socket;
+  let failEvents = false;
   const events = [{event_id: 'original', ack_status: 'PENDING'}];
-  await page.route('**/api/v1/**', route => route.fulfill({
-    json: route.request().url().endsWith('/status') ? snapshot : {items: events},
-  }));
+  await page.route('**/api/v1/**', route => route.request().url().endsWith('/status') ?
+    route.fulfill({json: snapshot}) : failEvents ? route.fulfill({status: 503, json: {}}) : route.fulfill({json: {items: events}}));
   await page.routeWebSocket('**/ws/status', ws => {
     socket = ws;
     ws.send(JSON.stringify({type: 'hello', data: snapshot, ts_ms: start}));
   });
   await page.goto(endpoint + '/reviewer/');
   await page.getByText('Connected', {exact: true}).waitFor();
+  // A pending confirmed fall lights the alarm tile, which says in words what is waiting.
+  await page.locator('#alarmTile[data-lit="alarm"]').filter({hasText: 'Pending review'}).waitFor();
   const send = (type, data, offset) => socket.send(JSON.stringify({type, data, ts_ms: start + offset}));
   const chart = page.locator('#probabilityCanvas');
   const tip = page.locator('#chartTip');
@@ -77,6 +79,15 @@ async function checkTimeline(browser, endpoint, errors) {
   await page.locator('tr[data-event-id="third"]').waitFor();
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => document.activeElement.matches('tr[data-event-id="original"] .event-link'));
+
+  // A failed refresh shows a fault with its own retry beside the table and keeps the loaded list.
+  failEvents = true;
+  await page.locator('#refreshEventsBtn').click();
+  await page.locator('#eventsError').waitFor();
+  assert.equal(await page.locator('tr[data-event-id="original"]').count(), 1);
+  failEvents = false;
+  await page.locator('#retryEvents').click();
+  await page.locator('#eventsError').waitFor({state: 'hidden'});
   await page.close();
 }
 
@@ -122,6 +133,8 @@ async function check() {
       assert.ok(await page.locator('#connectionBadge').evaluate(el => parseFloat(getComputedStyle(el).fontSize) > 0));
     }
     await page.locator('#pendingOnly').check();
+    // Rows never acknowledge directly: every decision goes through the evidence dialog.
+    assert.equal(await page.locator('#eventsTableBody button').filter({hasText: /Acknowledg/}).count(), 0);
     await page.locator('.event-link').first().press('Enter');
     const dialog = page.getByRole('dialog');
     assert.ok((await dialog.innerText()).includes(model.model_sha256));
@@ -134,7 +147,15 @@ async function check() {
     await dialog.waitFor({state: 'hidden'});
     await page.locator('#eventFeedback').filter({hasText: 'Acknowledged'}).waitFor();
     await page.locator('#refreshEventsBtn').click();
+    // Clicking an event ID also opens the evidence and writes nothing.
     await page.locator('.event-link').first().click();
+    await dialog.waitFor();
+    assert.equal(writes, 2);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({state: 'hidden'});
+    await page.locator('tr[data-pending] .row-action').first().click();
+    await dialog.waitFor();
+    assert.equal(writes, 2);
     await page.locator('#dismissEvent').click();
     assert.equal(writes, 2);
     await page.locator('#dismissEvent').click();

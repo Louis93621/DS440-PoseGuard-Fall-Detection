@@ -1,0 +1,30 @@
+# Analysis console settings. Streamlit reads this file when it is started from the repository root.
+# The theme carries the instrument-panel tokens shared with the project page and the Reviewer console;
+# poseguard_product/console_ui.py adds the self-hosted B612 and Barlow Condensed faces named here.
+
+[browser]
+gatherUsageStats = false
+
+[client]
+# Keep the header with its running indicator and the menu; hide only the developer options.
+toolbarMode = "viewer"
+# Pages are linked from the console masthead.
+showSidebarNavigation = false
+
+[theme]
+base = "dark"
+# The primary action is inverted bone, never a signal colour.
+primaryColor = "#ece8df"
+backgroundColor = "#111315"
+secondaryBackgroundColor = "#1a1d21"
+textColor = "#e8e6e1"
+linkColor = "#e8e6e1"
+codeBackgroundColor = "#0c0e10"
+# Control boundaries at 3:1 or better against the panel.
+borderColor = "#767b82"
+showWidgetBorder = true
+baseRadius = "2px"
+font = "B612, sans-serif"
+# Code blocks use the platform's monospace: B612 Mono leaves a wide gap after full stops ("main. py").
+codeFont = "Menlo, Consolas, 'Liberation Mono', monospace"
+headingFont = "'Barlow Condensed', sans-serif"
